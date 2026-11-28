@@ -6,8 +6,18 @@
     "websearch": "deny",
     "task": "deny",
     "skill": "deny",
-    "external_directory": {"*": "deny", "~/.local/state/ops-inbox/**": "allow"},
-    "edit": {"*": "allow", ".github/**": "deny", "**/.claude/**": "deny", "**/.codex/**": "deny", "**/.opencode/**": "deny"}
+    "external_directory": "deny",
+    "edit": {
+      "*": "allow",
+      ".github/**": "deny",
+      "**/.claude/**": "deny",
+      "**/.codex/**": "deny",
+      "**/.opencode/**": "deny",
+      ".git": "deny",
+      "**/.git/**": "deny",
+      "**/.gitmodules": "deny",
+      "**/.gitattributes": "deny"
+    }
   },
   "mcp": {},
   "share": "disabled",

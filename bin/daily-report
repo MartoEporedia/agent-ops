@@ -56,7 +56,10 @@ Context (computed by the script, do not derive it yourself):
 
 # The agent can write under ~/work, so never write through a path it may have turned
 # into a symlink: write to a fresh temp file, then rename over the target.
-put() { local t; t=$(mktemp "work/daily/.put.XXXXXX"); cat > "$t"; mv -f -- "$t" "$1"; }
+for dir in work work/daily work/security work/remediation; do
+  [[ -d $dir && ! -L $dir ]] || { echo "$dir is not a plain directory" >&2; exit 1; }
+done
+put() { local t; t=$(mktemp "work/daily/.put.XXXXXX"); cat > "$t"; mv -fT -- "$t" "$1"; }
 out=$(mktemp); err=$(mktemp); trap 'rm -f "$out" "$err"' EXIT
 if printf '%s' "$prompt" | "$LIB/harness/run-headless" "$OPS_HARNESS" "$HOME/work" > "$out" 2> "$err"; then
   put "work/daily/$d.summary.txt" < "$out"
