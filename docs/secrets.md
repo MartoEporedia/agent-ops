@@ -43,6 +43,12 @@ whose credential only root can read. Grant each the minimum below. Names follow
   `AZURE_WRITER_CONFIG` (`AZURE_CONFIG_DIR=/etc/ops/azure az login --service-principal ...`).
 - Names allow only `[0-9a-zA-Z-]`: other characters become `-`. 25 KB per secret.
 
-## Not tested on real accounts yet
-All five backends are covered by tests against fake CLIs (round trip, reader/writer split, no
-value in argv, size limits). Run `sudo ops env-check` on a test secret before relying on one.
+## Outside EC2
+Set `AWS_READER_PROFILE` (with `AWS_READER_CONFIG`/`AWS_READER_CREDENTIALS`) to read with an
+explicit read-only profile instead of the instance profile, e.g. IAM Roles Anywhere.
+
+## What has been tested
+All backends are covered by tests against fake CLIs (round trip, reader/writer split, no value in
+argv, size limits). `aws_sm` and `aws_ssm` also ran against a real account (check, boot sync,
+keys, set, unset). `oci`, `gcp` and `azure` have not run against real accounts yet: try
+`sudo ops env-check` on a test secret before relying on one.

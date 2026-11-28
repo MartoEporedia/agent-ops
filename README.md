@@ -87,8 +87,9 @@ scp ~/.ssh/ops_fetch.pub server: && ssh server sudo ./agent-ops/install.sh fetch
 ## Status
 
 Work in progress. Tested so far: unit and integration tests (bats, pytest) in an Ubuntu 24.04
-container, the installer end to end in a container, Codex rules with `codex execpolicy`. Secret
-backends are tested against fake CLIs; **none has been run against a real cloud account yet**.
+container, the installer end to end in a container, Codex rules with `codex execpolicy`. All secret
+backends are tested against fake CLIs; `aws_sm` and `aws_ssm` also ran against a real AWS account
+(check, boot sync, keys, set, unset). `oci`, `gcp` and `azure` have not been run against real accounts yet.
 
 ## License
 
