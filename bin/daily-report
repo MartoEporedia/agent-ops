@@ -21,19 +21,19 @@ if [[ $full == yes || $dow == "$OPS_FULL_REPORT_DAY" || ! -s $sec ]] || [[ -n $(
   if [[ -s $sec ]]; then
     prev="work/security/report-$(date -r "$sec" +%F).md"
     [[ -e $prev ]] && prev="work/security/report-$(date -r "$sec" +%F-%H%M).md"
-    cp -p "$sec" "$prev"; prev="$HOME/$prev"
+    cp -p --remove-destination "$sec" "$prev"; prev="$HOME/$prev"
   fi
 fi
 
 # CVE HIGH: only lines not seen yesterday
 high="work/daily/$d.cve-high.tsv"
-{ sudo -n /usr/local/sbin/ops cve HIGH all 2>/dev/null || true; } | awk -F'\t' '$1=="HIGH"' | sort -u > "$high"
+rm -f -- "$high"; { sudo -n /usr/local/sbin/ops cve HIGH all 2>/dev/null || true; } | awk -F'\t' '$1=="HIGH"' | sort -u > "$high"
 yhigh="work/daily/$(date -u -d yesterday +%F).cve-high.tsv"
 if [[ -s $yhigh ]]; then
-  comm -23 "$high" <(sort -u "$yhigh") > "work/daily/$d.cve-high-new.tsv"
+  rm -f -- "work/daily/$d.cve-high-new.tsv"; comm -23 "$high" <(sort -u "$yhigh") > "work/daily/$d.cve-high-new.tsv"
   hnote="new since yesterday: $(wc -l < "work/daily/$d.cve-high-new.tsv") lines in ~/work/daily/$d.cve-high-new.tsv"
 else
-  cp "$high" "work/daily/$d.cve-high-new.tsv"
+  cp --remove-destination "$high" "work/daily/$d.cve-high-new.tsv"
   hnote="no list from yesterday: all $(wc -l < "$high") lines are in ~/work/daily/$d.cve-high-new.tsv; treat them as a baseline, not as news"
 fi
 
@@ -54,13 +54,18 @@ Context (computed by the script, do not derive it yourself):
 - full security report today: $full
 - CVE HIGH $hnote"
 
-if printf '%s' "$prompt" | "$LIB/harness/run-headless" "$OPS_HARNESS" "$HOME/work" \
-     > "work/daily/$d.summary.txt" 2> "work/daily/$d.err"; then
-  cp "work/daily/$d.summary.txt" work/daily/latest-summary.txt
+# The agent can write under ~/work, so never write through a path it may have turned
+# into a symlink: write to a fresh temp file, then rename over the target.
+put() { local t; t=$(mktemp "work/daily/.put.XXXXXX"); cat > "$t"; mv -f -- "$t" "$1"; }
+out=$(mktemp); err=$(mktemp); trap 'rm -f "$out" "$err"' EXIT
+if printf '%s' "$prompt" | "$LIB/harness/run-headless" "$OPS_HARNESS" "$HOME/work" > "$out" 2> "$err"; then
+  put "work/daily/$d.summary.txt" < "$out"
+  put work/daily/latest-summary.txt < "$out"
 else
-  rm -f "work/daily/$d.summary.txt"
-  echo "daily report failed ($d, $OPS_HARNESS): $(tail -c 300 "work/daily/$d.err")" > work/daily/latest-summary.txt
+  rm -f -- "work/daily/$d.summary.txt"
+  echo "daily report failed ($d, $OPS_HARNESS): $(tail -c 300 "$err")" | put work/daily/latest-summary.txt
 fi
+put "work/daily/$d.err" < "$err"
 find work/daily -type f -mtime +30 -delete
 find work/security -name 'report-*.md' -mtime +90 -delete
 find work/remediation -type f -mtime +30 -delete

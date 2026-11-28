@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": ["Read(./**)", "Glob(./**)", "Grep(./**)", "Edit(./**)", "Read(~/.local/state/ops-inbox/20*/remediation.md)"],
+    "deny": ["Bash", "WebFetch", "WebSearch",
+             "Edit(./.github/**)", "Edit(./**/.claude/**)", "Edit(./**/.codex/**)", "Edit(./**/.opencode/**)",
+             "Edit(./**/authorized_keys*)", "Edit(./**/known-ssh-keys*)"],
+    "defaultMode": "dontAsk"
+  }
+}

@@ -1,0 +1,11 @@
+# ~/.config/ops-inbox/config — sourced by ops-inbox.sh
+OPS_FETCH_HOST=ops-agent@server.example.com      # the agent user: its key runs only ops-report-fetch
+OPS_FETCH_KEY=$HOME/.ssh/ops_fetch               # created by install.sh fetch-key
+OPS_REPO=$HOME/src/server-config                 # local clone of the configuration repository
+OPS_REPO_SLUG=your-org/server-config             # where pull requests are opened (gh must be logged in)
+OPS_HARNESS=claude-code                          # claude-code | codex | opencode
+OPS_DAILY_UTC=0730                               # do not look before this time (UTC, HHMM)
+# Paths a proposal may change (regex on repo-relative paths) and paths it never may
+OPS_ALLOWED_PATHS='^(stacks|host)/[A-Za-z0-9._/-]+$'
+# OPS_DENIED_PATHS='(^|/)(\.github|\.claude|\.codex|\.opencode)(/|$)|authorized_keys|known-ssh-keys'
+# OPS_INBOX_DRY_RUN=1                            # prepare the diffs, push nothing

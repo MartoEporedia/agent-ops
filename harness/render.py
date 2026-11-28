@@ -156,10 +156,14 @@ def opencode(cmds, profile, user, conf):
     home = home_of(user)
     perm = {
         "bash": bash,
-        "read": {"*": "allow"},
-        "edit": {"*": "deny", f"{home}/work/**": "allow"},
+        "read": {"*": "allow", f"{home}/.local/share/opencode/**": "deny", f"{home}/.config/opencode/**": "deny"},
+        # instruction and config files are never writable, even inside ~/work
+        "edit": {"*": "deny", f"{home}/work/**": "allow",
+                 f"{home}/**/AGENTS.md": "deny", f"{home}/**/CLAUDE.md": "deny", f"{home}/**/opencode.json*": "deny",
+                 f"{home}/**/.opencode/**": "deny", f"{home}/**/.mcp.json": "deny"},
         "external_directory": {"*": "deny", f"{home}/**": "allow"},
-        "webfetch": "allow" if conf.get("OPS_WEB_SOURCES") else "deny",
+        # opencode 1.x accepts only a flat action for webfetch (no per-domain list): off
+        "webfetch": "deny",
         "websearch": "allow" if conf.get("OPS_WEB_SEARCH", "yes") == "yes" else "deny",
         "skill": "deny",
         "task": "deny",

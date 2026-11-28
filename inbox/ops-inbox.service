@@ -1,0 +1,6 @@
+[Unit]
+Description=agent-ops inbox: fix proposals to pull requests
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/state/ops-inbox/bin/ops-inbox.sh
