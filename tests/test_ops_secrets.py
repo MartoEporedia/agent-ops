@@ -125,3 +125,12 @@ def test_missing_settings_are_reported(tmp_path):
     import backends
     with pytest.raises(backends.BackendError, match="GCP_PROJECT"):
         backends.make({"OPS_SECRETS_BACKEND": "gcp"})
+
+
+def test_refuses_a_directory_writable_by_others(env):
+    env["file"].parent.chmod(0o777)
+    try:
+        r = ops(env, "sync", "--boot")
+        assert r.returncode != 0 and "not writable by group or others" in r.stderr
+    finally:
+        env["file"].parent.chmod(0o755)
