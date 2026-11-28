@@ -41,9 +41,17 @@ defense in depth: no bypass modes, no MCP servers, instructions in root-only loc
 | recommended profile | `ask` | `ask` | **`read-only`** |
 | workstation inbox | `--restricted`, file tools only | sandbox `workspace-write`, network off; **reads outside the worktree are not confined** | bash/webfetch denied, no external directories |
 
-Under Codex's sandbox `sudo` works only for commands that an `allow` rule fully matches (the
-sandbox is bypassed only for those): that is the case for the `read` commands. Verify it on your
-version before relying on `prompt-user` for changes.
+Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
+- managed `requirements.toml` accepts only restrictive rules, so `read` commands are allowed by a
+  root-owned system rules file (`/etc/codex/rules/agent-ops.rules`) and `requirements.toml`
+  holds `prompt-user`/`forbidden` for changes; Codex keeps the most restrictive result, so a rule
+  the agent adds to its own profile cannot remove the approval;
+- Ubuntu ≥ 23.10 blocks the user namespaces bubblewrap needs (`apparmor_restrict_unprivileged_userns`),
+  so the sandbox does not start. The installer adds an AppArmor profile that lets `/usr/bin/bwrap`
+  create them (`OPS_CODEX_APPARMOR=no` to skip): this re-opens user namespaces through bwrap for
+  every local user, which is the trade-off of running the Codex sandbox there;
+- inside the sandbox `sudo` cannot work (`no_new_privs`): `sudo ops` runs only for commands an
+  `allow` rule fully matches, which Codex runs outside the sandbox. Not yet verified with a model run.
 
 ## What you get
 

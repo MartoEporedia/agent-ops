@@ -99,7 +99,14 @@ $cmds
       codex)       install -d -m 0755 /etc/codex
                    "$LIB/harness/render.py" codex --policy "$B/policy.tsv" --instructions "$B/AGENTS.md" > /etc/codex/requirements.toml
                    install -d -m 0755 /etc/codex/rules
-                   "$LIB/harness/render.py" codex-rules --policy "$B/policy.tsv" > /etc/codex/rules/agent-ops.rules ;;
+                   "$LIB/harness/render.py" codex-rules --policy "$B/policy.tsv" > /etc/codex/rules/agent-ops.rules
+                   # Ubuntu >= 23.10 blocks the user namespaces bubblewrap needs: without this the
+                   # Codex sandbox does not start. OPS_CODEX_APPARMOR=no to manage it yourself.
+                   if [[ $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 \
+                         && $(conf OPS_CODEX_APPARMOR yes) == yes && -x /usr/bin/bwrap ]]; then
+                     install -m 0644 "$HERE/harness/codex/bwrap-agent-ops.apparmor" /etc/apparmor.d/bwrap-agent-ops
+                     apparmor_parser -r /etc/apparmor.d/bwrap-agent-ops
+                   elif [[ ! -x /usr/bin/bwrap ]]; then echo "warning: install bubblewrap for the Codex sandbox" >&2; fi ;;
       opencode)    install -d -m 0755 /etc/opencode
                    "$LIB/harness/render.py" opencode --policy "$B/policy.tsv" --instructions "$B/AGENTS.md" > /etc/opencode/opencode.json
                    install -m 0644 "$B/AGENTS.md" /etc/opencode/AGENTS.md ;;
