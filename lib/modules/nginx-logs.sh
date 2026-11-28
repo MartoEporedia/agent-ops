@@ -10,14 +10,14 @@ ops_nginx_errors() {  # newest lines of every error log touched in the window, r
   local s="${1:-1h}" f; need since_ok "$s"
   while read -r f; do
     [[ -n $(find "$f" -mmin -"$(mins "$s")" 2>/dev/null) ]] || continue
-    echo "== $(site_of <<<"$f")"; tail -40 "$f" | redact
+    echo "== $(site_of <<<"$f")"; with_file "$f" tail -n 40 | redact
   done < <(globs "$OPS_NGINX_ERROR_GLOBS")
 }
 ops_web() {  # traffic of the last N hours: codes per site, top 4xx/5xx paths, top clients
   local s="${1:-1h}" m f files=(); need since_ok "$s"; m=$(mins "$s")
   while read -r f; do [[ -n $(find "$f" -mmin -"$m" 2>/dev/null) ]] && files+=("$f"); done < <(globs "$OPS_NGINX_ACCESS_GLOBS")
   [[ ${#files[@]} -gt 0 ]] || { echo "no requests"; return 0; }
-  for f in "${files[@]}"; do tail -n 200000 "$f" | awk -v site="$(site_of <<<"$f")" '{print site" "$0}'; done \
+  for f in "${files[@]}"; do with_file "$f" tail -n 200000 | awk -v site="$(site_of <<<"$f")" '{print site" "$0}'; done \
     | python3 -c '
 import sys, re, time, collections
 cut = int(sys.argv[1]); codes = collections.Counter(); bad = collections.Counter(); ips = collections.Counter()

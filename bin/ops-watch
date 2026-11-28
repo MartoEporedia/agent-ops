@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -205,6 +206,30 @@ def site_of(path):
     return m.group(1) if m else os.path.basename(os.path.dirname(path)) or "default"
 
 
+def read_tail(path, max_bytes=8 << 20):
+    """Last part of a log, opened once and verified on the descriptor: the opened
+    file must be the path itself (no symlink race), and a regular file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return []
+    try:
+        if os.readlink(f"/proc/self/fd/{fd}") != path or not stat.S_ISREG(os.fstat(fd).st_mode):
+            return []
+        size = os.fstat(fd).st_size
+        os.lseek(fd, max(0, size - max_bytes), os.SEEK_SET)
+        chunks = []
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+        return b"".join(chunks).decode(errors="replace").splitlines()[1:] if size > max_bytes \
+            else b"".join(chunks).decode(errors="replace").splitlines()
+    finally:
+        os.close(fd)
+
+
 def web_window():
     """5xx per site and request floods per client over the last WINDOW_MIN minutes."""
     cut = time.time() - WINDOW_MIN * 60
@@ -216,8 +241,7 @@ def web_window():
             if os.path.realpath(f) != f or not os.path.isfile(f) or os.path.getmtime(f) < cut:
                 continue
             site = site_of(f)
-            lines = subprocess.run(["tail", "-n", "50000", f], capture_output=True,
-                                   text=True, errors="replace").stdout.splitlines()
+            lines = read_tail(f)
             for l in reversed(lines):
                 m = rx.match(l)
                 if not m:

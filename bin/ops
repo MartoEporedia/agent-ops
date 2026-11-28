@@ -108,6 +108,16 @@ globs() {
   done; done
   return 0
 }
+# Run "$@" with the file on stdin, opened once and verified on the descriptor (no
+# check-then-open race): the opened file must be the path itself, not a symlink target.
+with_file() {
+  local f="$1" fd rc; shift
+  exec {fd}<"$f" 2>/dev/null || return 1
+  if [[ "$(readlink "/proc/self/fd/$fd")" != "$f" ]]; then exec {fd}<&-; return 1; fi
+  "$@" <&"$fd"; rc=$?
+  exec {fd}<&-
+  return $rc
+}
 env_ok() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{0,40}$ ]]; }
 key_ok() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]{0,100}$ ]]; }
 

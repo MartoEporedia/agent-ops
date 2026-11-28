@@ -1,0 +1,5 @@
+# /etc/ops/envs.conf — env files managed by ops-secrets, one per line:
+#   name   path                 owner:group   mode   compose project (for the "ops stack-up" hint)
+# name: [a-z0-9_-]; the secret is named after OPS_SECRETS_NAME in secrets.conf ({env}-env by default).
+myapp    /opt/myapp/.env       root:root     0600   myapp
+worker   /opt/worker/.env      root:docker   0640   worker
