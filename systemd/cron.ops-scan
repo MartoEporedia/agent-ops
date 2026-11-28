@@ -1,0 +1,2 @@
+# /etc/cron.d/ops-scan — nightly vulnerability scan (agent-ops)
+__SCAN_MIN__ __SCAN_HOUR__ * * * root /usr/local/sbin/ops-scan >/var/log/ops-scan.log 2>&1

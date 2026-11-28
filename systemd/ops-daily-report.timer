@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily report of the agent, after the nightly scan
+
+[Timer]
+OnCalendar=*-*-* __DAILY_TIME__:00 UTC
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

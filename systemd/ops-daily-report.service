@@ -1,0 +1,14 @@
+[Unit]
+Description=Daily security and health report written by the agent (agent-ops)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=__AGENT_USER__
+WorkingDirectory=__AGENT_HOME__
+ExecStart=/usr/local/lib/agent-ops/bin/daily-report
+# as root ("+"): read the summary as the agent user (no symlink tricks) and send it
+ExecStartPost=+/bin/sh -c 'runuser -u __AGENT_USER__ -- cat __AGENT_HOME__/work/daily/latest-summary.txt | /usr/local/sbin/ops-notify'
+TimeoutStartSec=60min
+Nice=10

@@ -1,0 +1,29 @@
+#!/bin/bash
+# run-headless <claude-code|codex|opencode> <workdir>  — prompt on stdin, final answer on stdout.
+# Runs as the agent user. Permissions come from the managed configuration rendered by
+# harness/render.py; the flags here only pick the non-interactive mode, and never a
+# mode that skips approvals or the sandbox.
+set -euo pipefail
+h="${1:?harness}"; wd="${2:?workdir}"
+prompt="$(cat)"
+cd "$wd"
+case "$h" in
+  claude-code)
+    # dontAsk: anything not allowed by the managed rules is refused, never asked
+    exec claude -p "$prompt" --permission-mode dontAsk --output-format text
+    ;;
+  codex)
+    # approval never: prompt-user rules (change commands) become forbidden;
+    # workspace-write: the sandbox lets it write only under the workdir
+    out=$(mktemp)
+    trap 'rm -f "$out"' EXIT
+    codex --ask-for-approval never exec --sandbox workspace-write --skip-git-repo-check --ephemeral \
+      --output-last-message "$out" "$prompt" >/dev/null
+    cat "$out"
+    ;;
+  opencode)
+    # no --auto: requests that would ask are not approved (verify with your version, see README)
+    exec opencode run "$prompt"
+    ;;
+  *) echo "unknown harness: $h" >&2; exit 2 ;;
+esac
