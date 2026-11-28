@@ -1,0 +1,93 @@
+#!/bin/bash
+# /usr/local/sbin/ops-scan — nightly vulnerability scan, run by root's cron.
+# Heavy work happens here, at night; the agent only reads the summaries
+# (ops cve / ops inventory / ops scan-errors / module commands).
+#
+# - host: trivy rootfs (OS and language packages outside containers and homes)
+# - images: every RUNNING container, scanned by image ID (composes that pin
+#   tag@sha256 leave the image untagged; by name Trivy would pull it again).
+#   Timeout 15m, one retry with 30m. An image that still fails keeps last night's
+#   findings and is listed in coverage.txt, so a failed scan never looks like a fix.
+# - CISA KEV catalog, kept from the last good download on failure
+# - inventory + scan hooks of the enabled modules (lib/scan/<module>.sh)
+set -uo pipefail
+export LC_ALL=C
+umask 077   # reports are root-only; ops reads them as root
+if [[ -z "${SUDO_USER:-}" ]]; then OPS_CONF="${OPS_CONF:-/etc/ops/ops.conf}"; OPS_LIB="${OPS_LIB:-/usr/local/lib/agent-ops}"
+else OPS_CONF=/etc/ops/ops.conf; OPS_LIB=/usr/local/lib/agent-ops; fi
+OPS_REPORTS=/var/lib/ops/reports
+OPS_MODULES="docker system security"
+OPS_SCAN_HOST_SKIP="/proc,/sys,/home,/var/lib/docker,/var/lib/containerd,/snap"
+OPS_SCAN_IMAGE_SKIP="/tmp"   # upstream images often leave source trees and lockfiles in /tmp
+# shellcheck source=/dev/null
+[[ -r "$OPS_CONF" ]] && . "$OPS_CONF"
+OUT="$OPS_REPORTS"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+install -d -m 0700 "$OUT"
+NICE="nice -n 19 ionice -c3"
+
+# 1. host
+$NICE trivy rootfs --quiet --scanners vuln --severity HIGH,CRITICAL --format json \
+  --skip-dirs "$OPS_SCAN_HOST_SKIP" --output "$TMP/host.json" / 2>"$TMP/host.err"
+
+# 2. running images, by ID
+: > "$TMP/images.jsonl"; : > "$TMP/coverage.txt"; : > "$TMP/images.err"; : > "$TMP/stale.jsonl"
+scan_image() {  # $1 image id, $2 timeout → JSON on stdout, stderr in $TMP/img.err
+  $NICE trivy image --quiet --timeout "$2" --scanners vuln --severity HIGH,CRITICAL \
+    --skip-dirs "$OPS_SCAN_IMAGE_SKIP" --format json "$1" 2>"$TMP/img.err"
+}
+docker ps -q | xargs -r docker inspect -f '{{.Image}} {{.Config.Image}}' \
+  | sed -E 's/@sha256:[0-9a-f]+$//' | sort -u -k1,1 > "$TMP/running.txt"
+while read -r id img; do
+  if scan_image "$id" 15m > "$TMP/img.json" || scan_image "$id" 30m > "$TMP/img.json"; then
+    jq -c --arg img "$img" '{image: $img, results: .Results}' "$TMP/img.json" >> "$TMP/images.jsonl"
+    printf 'ok\t%s\n' "$img" >> "$TMP/coverage.txt"
+  else
+    err=$(grep -oE '(FATAL|ERROR).*' "$TMP/img.err" | tail -1 | tr -c '[:alnum:][:space:].,:;/_=()+-' ' ' | cut -c1-200)
+    printf 'ERROR\t%s\t%s\n' "$img" "${err:-trivy failed without a message}" >> "$TMP/coverage.txt"
+    { echo "== $img"; tail -20 "$TMP/img.err"; } >> "$TMP/images.err"
+    [[ -s "$OUT/cve.jsonl" ]] && jq -c --arg w "image:$img" 'select(.where == $w)' "$OUT/cve.jsonl" >> "$TMP/stale.jsonl"
+  fi
+done < "$TMP/running.txt"
+if [[ -s "$TMP/host.json" ]]; then printf 'ok\thost\n' >> "$TMP/coverage.txt"
+else printf 'ERROR\thost\t%s\n' "$(tail -1 "$TMP/host.err" | cut -c1-200)" >> "$TMP/coverage.txt"; fi
+
+# 3. summaries: CVE, package, installed, fixed, severity, where. No paths under /home.
+jq -c '.Results[]? | .Target as $t | .Vulnerabilities[]? |
+  {where: "host:\($t)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
+   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120])}' \
+  "$TMP/host.json" > "$TMP/findings.jsonl" 2>/dev/null
+jq -c '.image as $i | .results[]? | .Vulnerabilities[]? |
+  {where: "image:\($i)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
+   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120])}' \
+  "$TMP/images.jsonl" >> "$TMP/findings.jsonl" 2>/dev/null
+cat "$TMP/stale.jsonl" >> "$TMP/findings.jsonl"
+sort -u "$TMP/findings.jsonl" > "$OUT/cve.jsonl"
+{ echo "scan: $(date -u +%FT%TZ)"; cat "$TMP/coverage.txt"; } > "$OUT/coverage.txt"
+cp "$TMP/images.err" "$OUT/scan-errors.txt"
+
+# 3b. CISA KEV: CVE ids only
+if curl -fsS --max-time 120 -o "$TMP/kev.json" \
+     https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json \
+   && jq -r '.vulnerabilities[].cveID' "$TMP/kev.json" | grep -E '^CVE-[0-9]{4}-[0-9]+$' | sort -u > "$TMP/kev.txt" \
+   && [[ -s "$TMP/kev.txt" ]]; then
+  mv "$TMP/kev.txt" "$OUT/kev.txt"
+fi
+
+# 4. inventory of software that scanners miss, plus module hooks
+{
+  echo "scan: $(date -u +%FT%TZ)"
+  echo "kernel: $(uname -r)"
+  echo "os: $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null)"
+  command -v nginx >/dev/null && echo "nginx: $(nginx -v 2>&1 | cut -d/ -f2)"
+  echo "docker: $(docker version --format '{{.Server.Version}}' 2>/dev/null)"
+  echo "listening (all interfaces):"; ss -tlnH | awk '{print "  " $4}' | grep -vE ' (127\.|\[::1\])' | sort -u
+  echo "trivy db: $(trivy version --format json 2>/dev/null | jq -r '.VulnerabilityDB.UpdatedAt // "?"')"
+} > "$OUT/inventory.txt"
+for m in $OPS_MODULES; do
+  # shellcheck source=/dev/null
+  [[ "$m" =~ ^[a-z0-9-]+$ && -r "$OPS_LIB/scan/$m.sh" ]] && . "$OPS_LIB/scan/$m.sh"
+done
+
+chmod 0600 "$OUT"/*

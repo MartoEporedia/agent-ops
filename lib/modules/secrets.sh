@@ -4,17 +4,22 @@
 # configured in /etc/ops/secrets.conf and /etc/ops/envs.conf (see ops-secrets).
 
 ops_env_check() { "$OPS_SECRETS" check; }
-ops_env_keys()  { "$OPS_SECRETS" keys "${1:-}"; }
-ops_env_diff()  { local c="${2:-}"; need container_ok "$c"; "$OPS_SECRETS" runtime-diff "${1:-}" "$c"; }
+# Names are validated here too; ops-secrets also accepts only envs listed in envs.conf.
+ops_env_keys()  { need env_ok "${1:-}"; "$OPS_SECRETS" keys -- "$1"; }
+ops_env_diff()  { need env_ok "${1:-}"; need container_ok "${2:-}"; "$OPS_SECRETS" runtime-diff -- "$1" "$2"; }
 ops_env_set() {  # value from stdin, never from argv
+  need env_ok "${1:-}"; need key_ok "${2:-}"; [[ $# -eq 2 ]] || need false
   [[ -t 0 ]] && { echo "the value must come from stdin" >&2; exit 2; }
-  audit "env-set ${1:-} ${2:-}"; "$OPS_SECRETS" set "${1:-}" "${2:-}"
+  audit "env-set $1 $2"; "$OPS_SECRETS" set -- "$1" "$2"
 }
 ops_env_set_from() {
-  local c="${3:-}"; need container_ok "$c"
-  audit "env-set-from ${1:-} ${2:-} $c"; "$OPS_SECRETS" set "${1:-}" "${2:-}" --from-container "$c" </dev/null
+  need env_ok "${1:-}"; need key_ok "${2:-}"; need container_ok "${3:-}"; [[ $# -eq 3 ]] || need false
+  audit "env-set-from $1 $2 $3"; "$OPS_SECRETS" set --from-container "$3" -- "$1" "$2" </dev/null
 }
-ops_env_unset() { audit "env-unset ${1:-} ${2:-}"; "$OPS_SECRETS" unset "${1:-}" "${2:-}"; }
+ops_env_unset() {
+  need env_ok "${1:-}"; need key_ok "${2:-}"; [[ $# -eq 2 ]] || need false
+  audit "env-unset $1 $2"; "$OPS_SECRETS" unset -- "$1" "$2"
+}
 
 cmd env-check    read   none ops_env_check    "secret store vs disk, for every env"
 cmd env-keys     read   req  ops_env_keys     "<env>: variable names (never values)"

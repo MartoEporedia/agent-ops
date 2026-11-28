@@ -91,13 +91,25 @@ need() {
     since_ok)     echo "invalid interval: ${2:-} (e.g. 30m, 2h)" >&2 ;;
     unit_ok)      echo "unit not allowed: ${2:-} (OPS_UNITS in ops.conf)" >&2 ;;
     project_ok)   echo "compose project not running: ${2:-} (see: ops ps)" >&2 ;;
+    env_ok)       echo "invalid env name: ${2:-} (see: ops env-check)" >&2 ;;
+    key_ok)       echo "invalid variable name: ${2:-}" >&2 ;;
     *)            echo "invalid argument" >&2 ;;
   esac
   exit 2
 }
 mins() { local n=${1%[mh]}; [[ "$1" == *h ]] && echo $((n * 60)) || echo "$n"; }
-# expand space-separated globs from ops.conf into existing files
-globs() { local g f; for g in $1; do for f in $g; do [[ -e "$f" ]] && echo "$f"; done; done; }
+# Expand space-separated globs from ops.conf into regular files that are safe to read
+# as root: no symlink anywhere in the path (a site user could otherwise point their
+# log at /etc/shadow), so the canonical path must equal the matched one.
+globs() {
+  local g f
+  for g in $1; do for f in $g; do
+    [[ -f "$f" && ! -L "$f" && "$(realpath -e -- "$f" 2>/dev/null)" == "$f" ]] && echo "$f"
+  done; done
+  return 0
+}
+env_ok() { [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{0,40}$ ]]; }
+key_ok() { [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_]{0,100}$ ]]; }
 
 # ---------- modules ----------
 for m in $OPS_MODULES; do

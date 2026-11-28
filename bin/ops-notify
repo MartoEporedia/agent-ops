@@ -1,0 +1,39 @@
+#!/bin/bash
+# /usr/local/sbin/ops-notify — send stdin to the operator. Root-only (0700): the
+# credentials in /etc/ops/notify.env (0600) never reach the agent user, which
+# sends messages through `sudo ops notify`.
+#
+# /etc/ops/notify.env:
+#   OPS_NOTIFY_KIND=telegram   TELEGRAM_BOT_TOKEN=...  TELEGRAM_CHAT_ID=...
+#   OPS_NOTIFY_KIND=webhook    OPS_WEBHOOK_URL=https://...   (POST {"host","text"} as JSON)
+#   OPS_NOTIFY_KIND=command    OPS_NOTIFY_COMMAND=/usr/local/bin/my-notifier  (text on stdin)
+#   OPS_NOTIFY_PREFIX="[myhost]"   optional, defaults to the short hostname
+set -euo pipefail
+ENV_FILE="${OPS_NOTIFY_ENV:-/etc/ops/notify.env}"
+[[ -n "${SUDO_USER:-}" ]] && ENV_FILE=/etc/ops/notify.env
+# shellcheck source=/dev/null
+. "$ENV_FILE"
+msg="$(head -c 3800)"
+[[ -z "${msg//[[:space:]]/}" ]] && exit 0
+prefix="${OPS_NOTIFY_PREFIX:-[$(hostname -s)]}"
+
+case "${OPS_NOTIFY_KIND:-telegram}" in
+  telegram)
+    # token through curl's config on stdin, not argv (ps is visible to every user)
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" \
+      | curl -sS --fail --max-time 20 -K - \
+          --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+          --data-urlencode "text=${prefix} ${msg}" \
+          --data-urlencode "disable_web_page_preview=true" -o /dev/null
+    ;;
+  webhook)
+    # URL through curl's config (it may contain a token), body as JSON on stdin
+    jq -n --arg h "$prefix" --arg t "$msg" '{host: $h, text: $t}' \
+      | curl -sS --fail --max-time 20 -K <(printf 'url = "%s"\n' "$OPS_WEBHOOK_URL") \
+          -H 'Content-Type: application/json' --data-binary @- -o /dev/null
+    ;;
+  command)
+    printf '%s %s\n' "$prefix" "$msg" | "$OPS_NOTIFY_COMMAND"
+    ;;
+  *) echo "ops-notify: unknown OPS_NOTIFY_KIND" >&2; exit 2 ;;
+esac

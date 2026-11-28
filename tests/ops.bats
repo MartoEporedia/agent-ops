@@ -126,3 +126,30 @@ STUB
   run "$OPS" cve LOW
   [ "$status" -eq 2 ]
 }
+
+@test "certs and logs reached through a symlink are never read as root" {
+  mkdir -p "$T/logs" "$T/secret"
+  echo "root:HASH:1:0:99999:7:::" > "$T/secret/shadow"
+  ln -s "$T/secret/shadow" "$T/logs/error.log"
+  mkdir -p "$T/real"; echo "real error line" > "$T/real/error.log"
+  ln -s "$T/real" "$T/linkdir"
+  printf 'OPS_MODULES="docker system security nginx-logs"\nOPS_NGINX_ERROR_GLOBS="%s %s"\n' "$T/logs/error.log" "$T/linkdir/error.log" >> "$OPS_CONF"
+  run "$OPS" nginx-errors 24h
+  [ "$status" -eq 0 ]
+  [[ "$output" != *HASH* ]]
+  [[ "$output" != *"real error line"* ]]
+}
+
+@test "secrets commands validate env and key names before calling the helper" {
+  printf '#!/bin/bash\necho "helper $*" >> "%s"\n' "$STUB_LOG" > "$T/ops-secrets"; chmod +x "$T/ops-secrets"
+  printf 'OPS_MODULES="docker system security secrets"\nOPS_SECRETS=%s\n' "$T/ops-secrets" >> "$OPS_CONF"
+  run "$OPS" env-keys '../etc'
+  [ "$status" -eq 2 ]
+  run bash -c "echo v | '$OPS' env-set app 'BAD-KEY'"
+  [ "$status" -eq 2 ]
+  run bash -c "echo v | '$OPS' env-set app GOOD extra"
+  [ "$status" -eq 2 ]
+  ! grep -q helper "$STUB_LOG"
+  run "$OPS" env-keys app
+  grep -q "helper keys -- app" "$STUB_LOG"
+}
