@@ -30,7 +30,7 @@ def test_read_only_profile_denies_changes_everywhere(tmp_path):
     p = json.loads(render(tmp_path, "claude-code", "read-only"))["permissions"]
     assert "Bash(sudo ops restart *)" in p["deny"] and not p["ask"]
     t = tomllib.loads(render(tmp_path, "codex", "read-only"))
-    assert {r["decision"] for r in t["rules"]["prefix_rules"]} == {"allow", "forbidden"}
+    assert {r["decision"] for r in t["rules"]["prefix_rules"]} == {"forbidden"}
     o = json.loads(render(tmp_path, "opencode", "read-only"))
     assert o["permission"]["bash"]["sudo ops restart *"] == "deny"
 
@@ -40,6 +40,9 @@ def test_codex_requirements(tmp_path):
     assert "danger-full-access" not in t["allowed_sandbox_modes"]
     rule = next(r for r in t["rules"]["prefix_rules"] if r["pattern"][2]["token"] == "restart")
     assert rule["decision"] == "prompt-user"
+    # requirements.toml must not contain allow rules: Codex refuses to start otherwise
+    assert all(r["decision"] != "allow" for r in t["rules"]["prefix_rules"])
+    assert 'pattern = ["sudo", ["ops", "/usr/local/sbin/ops"], "status"], decision = "allow"' in render(tmp_path, "codex-rules")
     assert rule["pattern"][1]["any_of"] == ["ops", "/usr/local/sbin/ops"]
 
 

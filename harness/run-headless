@@ -17,7 +17,8 @@ case "$h" in
     # workspace-write: the sandbox lets it write only under the workdir
     out=$(mktemp)
     trap 'rm -f "$out"' EXIT
-    codex --ask-for-approval never exec --sandbox workspace-write --skip-git-repo-check --ephemeral \
+    # --ignore-rules: only system rules (/etc/codex/rules) and managed requirements count
+    codex --ask-for-approval never exec --sandbox workspace-write --skip-git-repo-check --ephemeral --ignore-rules \
       --output-last-message "$out" "$prompt" >/dev/null
     cat "$out"
     ;;

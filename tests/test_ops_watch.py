@@ -34,6 +34,7 @@ def test_conf_parsing_quotes_comments_and_append(tmp_path):
 def test_daily_report_missing_after_deadline(tmp_path):
     d = tmp_path / "daily"
     d.mkdir()
+    (d / "2000-01-01.summary.txt").write_text("OK")   # the report ran at least once
     w = load_watch(tmp_path, f'OPS_DAILY_DIR={d}\nOPS_DAILY_LATE_UTC=00:00\n')
     probs = w.check_daily_report()
     assert len(probs) == 1 and "missing" in next(iter(probs.values()))

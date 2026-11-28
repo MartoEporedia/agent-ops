@@ -49,7 +49,7 @@ case "${1:-}" in
     [[ -s $cfg/ops.conf ]] || { echo "$cfg/ops.conf missing (start from etc/ops.conf.example)" >&2; exit 1; }
     backup /usr/local/sbin/ops /usr/local/sbin/ops-scan /usr/local/sbin/ops-watch /usr/local/sbin/ops-notify \
            /usr/local/bin/ops-report-fetch /etc/ops/ops.conf /etc/ops/envs.conf /etc/ops/accepted-risks.tsv \
-           /etc/claude-code/managed-settings.json /etc/claude-code/CLAUDE.md /etc/codex/requirements.toml \
+           /etc/claude-code/managed-settings.json /etc/claude-code/CLAUDE.md /etc/codex/requirements.toml /etc/codex/rules \
            /etc/opencode/opencode.json /etc/opencode/AGENTS.md \
            /etc/sudoers.d/agent-ops /etc/cron.d/ops-scan "$LIB"
     install -d -m 0755 "$LIB" "$LIB/bin" "$LIB/modules" "$LIB/scan" "$LIB/secrets" "$LIB/harness"
@@ -97,7 +97,9 @@ $cmds
                    "$LIB/harness/render.py" claude-code --policy "$B/policy.tsv" > /etc/claude-code/managed-settings.json
                    install -m 0644 "$B/AGENTS.md" /etc/claude-code/CLAUDE.md ;;
       codex)       install -d -m 0755 /etc/codex
-                   "$LIB/harness/render.py" codex --policy "$B/policy.tsv" --instructions "$B/AGENTS.md" > /etc/codex/requirements.toml ;;
+                   "$LIB/harness/render.py" codex --policy "$B/policy.tsv" --instructions "$B/AGENTS.md" > /etc/codex/requirements.toml
+                   install -d -m 0755 /etc/codex/rules
+                   "$LIB/harness/render.py" codex-rules --policy "$B/policy.tsv" > /etc/codex/rules/agent-ops.rules ;;
       opencode)    install -d -m 0755 /etc/opencode
                    "$LIB/harness/render.py" opencode --policy "$B/policy.tsv" --instructions "$B/AGENTS.md" > /etc/opencode/opencode.json
                    install -m 0644 "$B/AGENTS.md" /etc/opencode/AGENTS.md ;;
