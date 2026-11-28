@@ -1,9 +1,95 @@
 # agent-ops
 
-Let an AI coding agent (Claude Code, Codex CLI or opencode) look after a Linux server
-with Docker — check health, spot attacks and vulnerabilities, propose fixes — without
-giving it root.
+Let an AI coding agent — **Claude Code, Codex CLI or opencode** — look after a Linux server
+with Docker: check its health, spot attacks and vulnerabilities, and propose fixes as pull
+requests, **without giving it root**.
 
-Work in progress. See the plan in the first pull request.
+```
+                  server                                         your workstation
+ ┌───────────────────────────────────────────────┐         ┌──────────────────────────┐
+ │ ops-watch (every 15 min, no LLM) ──► notify   │         │ ops-inbox (every 15 min) │
+ │ ops-scan  (nightly trivy + CISA KEV)          │  ssh,   │  fetch report ──► agent  │
+ │ daily report: agent, read-only ──► ~/work ────┼─────────┼► with file tools only    │
+ │        │                                      │ forced  │  ──► script opens the PR │
+ │        └── sudo ops <fixed command> ── root   │ command │      (you review/merge)  │
+ └───────────────────────────────────────────────┘         └──────────────────────────┘
+```
 
-License: Apache-2.0.
+## How it stays safe
+
+The perimeter is **not** the agent harness. It is:
+
+1. an **unprivileged user** whose only sudo rule is `/usr/local/sbin/ops`;
+2. **`ops`**: a wrapper with fixed subcommands and validated arguments. Every subcommand is
+   `read` (allowed) or `change` (needs a human). Logs are redacted (IPs, e-mails, tokens) and
+   read only through descriptors verified not to be symlinks. Env values are never printed.
+   Every change is logged;
+3. a **read-only profile** (`OPS_AGENT_PROFILE=read-only`): `ops` itself refuses `change`
+   commands for the agent user, for harnesses that cannot guarantee "ask";
+4. a **forced-command gate** for the workstation key: it can only download the report files.
+
+The harness configuration is generated from the same command registry (`ops --policy`) and adds
+defense in depth: no bypass modes, no MCP servers, instructions in root-only locations.
+
+| | Claude Code | Codex CLI | opencode |
+|---|---|---|---|
+| system policy users cannot override | `/etc/claude-code/managed-settings.json` | `/etc/codex/requirements.toml` | `/etc/opencode/opencode.json` (system config) |
+| `read` commands | allow | `allow` rule | allow |
+| `change` commands | ask | `prompt-user` (forbidden in headless) | ask — **not verified headless** |
+| OS sandbox | no | yes (Linux: Landlock/seccomp) | no |
+| instructions | `/etc/claude-code/CLAUDE.md` | `additional_developer_instructions` | `/etc/opencode/AGENTS.md` |
+| recommended profile | `ask` | `ask` | **`read-only`** |
+| workstation inbox | `--restricted`, file tools only | sandbox `workspace-write`, network off; **reads outside the worktree are not confined** | bash/webfetch denied, no external directories |
+
+Under Codex's sandbox `sudo` works only for commands that an `allow` rule fully matches (the
+sandbox is bypassed only for those): that is the case for the `read` commands. Verify it on your
+version before relying on `prompt-user` for changes.
+
+## What you get
+
+- `ops status|ps|inspect|logs|tail|stats` — containers, never their env
+- `ops auth|bans|ports|users|integrity|certs|upgradable` — SSH logins, fail2ban, listening
+  sockets, sudoers and key fingerprints, system file integrity
+- `ops cve [CRITICAL|HIGH] [all]` — last nightly scan with CISA KEV and accepted risks;
+  `ops scan-errors`, `ops inventory`, `ops upstream <image>` (newest registry tags)
+- `ops env-check|env-keys|env-diff|env-set|env-unset` — env files kept in **OCI Vault, AWS
+  Secrets Manager / Parameter Store, Google Secret Manager or Azure Key Vault**
+  ([docs/secrets.md](docs/secrets.md))
+- `ops restart|stack-up|unit-restart|nginx-reload|security-upgrade` — changes, with approval
+- optional modules: `nginx-logs` (`web`, `nginx-errors`), `http-routes`, `wordpress`, `cloudpanel`
+- a **daily report** with numbered fix proposals (R1, R2… with cause, steps, check, rollback),
+  turned into pull requests on your configuration repository by the workstation inbox
+
+## Install
+
+On the server (Ubuntu 24.04 tested; needs docker, trivy, jq, python3 ≥ 3.9):
+
+```sh
+git clone https://github.com/MartoEporedia/agent-ops && cd agent-ops
+sudo ./install.sh check
+mkdir -p ~/server-config && cp etc/ops.conf.example ~/server-config/ops.conf   # edit it; keep it in a private repo
+sudo ./install.sh files ~/server-config
+sudo ./install.sh notify        # Telegram (pairing code) or webhook
+sudo ./install.sh enable
+```
+
+Then log in as the agent user and start your harness there (`claude`, `codex` or `opencode`),
+signed in with your own account.
+
+On your workstation, for fix pull requests:
+
+```sh
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/ops_fetch
+scp ~/.ssh/ops_fetch.pub server: && ssh server sudo ./agent-ops/install.sh fetch-key ops_fetch.pub
+./install.sh inbox              # creates ~/.config/ops-inbox/config the first time: edit it, run again
+```
+
+## Status
+
+Work in progress. Tested so far: unit and integration tests (bats, pytest) in an Ubuntu 24.04
+container, the installer end to end in a container, Codex rules with `codex execpolicy`. Secret
+backends are tested against fake CLIs; **none has been run against a real cloud account yet**.
+
+## License
+
+Apache-2.0
