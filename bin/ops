@@ -1,0 +1,141 @@
+#!/bin/bash
+# /usr/local/sbin/ops — the only command the agent user may run with sudo.
+#
+# Root-owned, 0755. Every subcommand is registered by a module with a class:
+#   read    safe to run without approval (allow in the harness policy)
+#   change  changes production (ask in the harness policy, or refused outright
+#           for the agent user when OPS_AGENT_PROFILE=read-only)
+# Arguments are validated by each subcommand. `ops --policy` prints the registry,
+# which harness/*/render-policy turns into the harness configuration.
+#
+# Configuration: /etc/ops/ops.conf (see etc/ops.conf.example).
+# Source: https://github.com/MartoEporedia/agent-ops
+set -euo pipefail
+export LC_ALL=C
+
+# Under sudo the environment is reset, so these can only be overridden by root or
+# by tests that run ops directly (never through sudo).
+if [[ -z "${SUDO_USER:-}" ]]; then
+  OPS_CONF="${OPS_CONF:-/etc/ops/ops.conf}"
+  OPS_LIB="${OPS_LIB:-/usr/local/lib/agent-ops}"
+else
+  OPS_CONF=/etc/ops/ops.conf
+  OPS_LIB=/usr/local/lib/agent-ops
+fi
+
+# ---------- defaults (override in ops.conf) ----------
+# shellcheck disable=SC2034  # used by the modules sourced below
+OPS_AGENT_USER=ops-agent
+OPS_AGENT_PROFILE=ask            # ask | read-only
+OPS_MODULES="docker system security"
+OPS_UNITS='^(nginx|cron|fail2ban|unattended-upgrades)(\.service|\.timer)?$'
+OPS_IMAGE_PINS=""                # "project=VAR:container ..." (see stack-up)
+OPS_OWN_REGISTRY=""              # e.g. ghcr.io/acme/  (images built by your own CI)
+OPS_REPORTS=/var/lib/ops/reports
+OPS_LOG=/var/log/ops-actions.log
+OPS_NOTIFY=/usr/local/sbin/ops-notify
+OPS_SECRETS="$OPS_LIB/bin/ops-secrets"
+OPS_CERT_GLOBS="/etc/letsencrypt/live/*/cert.pem"
+OPS_NGINX_ERROR_GLOBS="/var/log/nginx/error.log"
+OPS_NGINX_ACCESS_GLOBS="/var/log/nginx/access.log"
+OPS_ROUTES_CONTAINER=""
+OPS_SCAN_TIME="03:40"
+# shellcheck source=/dev/null
+[[ -r "$OPS_CONF" ]] && . "$OPS_CONF"
+
+# ---------- registry ----------
+declare -A CMD_CLASS=() CMD_ARGS=() CMD_FUNC=() CMD_HELP=()
+CMD_ORDER=()
+# cmd <name> <read|change> <none|opt|req> <function> <help>
+#   args: none = no arguments, opt = optional arguments, req = at least one argument
+cmd() {
+  [[ "$2" == read || "$2" == change ]] || { echo "ops: bad class for $1" >&2; exit 70; }
+  [[ "$3" =~ ^(none|opt|req)$ ]] || { echo "ops: bad arg shape for $1" >&2; exit 70; }
+  CMD_CLASS[$1]=$2; CMD_ARGS[$1]=$3; CMD_FUNC[$1]=$4; CMD_HELP[$1]=$5; CMD_ORDER+=("$1")
+}
+
+# ---------- shared helpers (used by modules) ----------
+redact() {
+  # Strip user content from log lines before the agent reads them:
+  # IPs, e-mails, phone-like and long numbers, quoted strings, query strings, tokens.
+  sed -E \
+    -e 's/[0-9]{1,3}(\.[0-9]{1,3}){3}(:[0-9]+)?/[IP]/g' \
+    -e 's/([0-9a-fA-F]{1,4}:){5,7}[0-9a-fA-F]{1,4}/[IP6]/g' \
+    -e 's/([0-9a-fA-F]{1,4}:){1,6}:([0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){0,5})?/[IP6]/g' \
+    -e 's/(authorization|cookie|set-cookie)(["]?[:=] *)[^,;"]*/\1\2[SECRET]/Ig' \
+    -e 's/[[:alnum:]._%+-]+@[[:alnum:].-]+\.[[:alpha:]]{2,}/[EMAIL]/g' \
+    -e 's/\?[^ "]*/?[Q]/g' \
+    -e 's/\+?[0-9][0-9 ]{8,}[0-9]/[NUM]/g' \
+    -e "s/'[^']{20,}'/'[TEXT]'/g" \
+    -e 's/"[^"]{40,}"/"[TEXT]"/g' \
+    -e 's/(Bearer|Basic|token|apikey|api_key|api-key|password|passwd|secret|cookie|set-cookie|authorization|session|sid|key)([=: "]+)[^ ",;&]+/\1\2[SECRET]/Ig' \
+    -e 's/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/[JWT]/g' \
+    -e 's/[A-Za-z0-9+\/_-]{40,}={0,2}/[BLOB]/g' \
+  | cut -c1-300
+}
+
+# Every production-changing action is logged.
+audit() { echo "$(date -u +%FT%TZ) ${SUDO_USER:-root} $*" >> "$OPS_LOG"; }
+
+container_ok() { [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}$ ]] && docker inspect "$1" >/dev/null 2>&1; }
+since_ok()     { [[ "$1" =~ ^[0-9]{1,3}[mh]$ ]]; }
+unit_ok()      { [[ "$1" =~ $OPS_UNITS ]]; }
+project_ok() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{0,40}$ ]] && \
+    [[ -n "$(docker ps -q --filter "label=com.docker.compose.project=$1" | head -1)" ]]
+}
+need() {
+  "$@" && return 0
+  case "$1" in
+    container_ok) echo "invalid or unknown container: ${2:-} (see: ops ps)" >&2 ;;
+    since_ok)     echo "invalid interval: ${2:-} (e.g. 30m, 2h)" >&2 ;;
+    unit_ok)      echo "unit not allowed: ${2:-} (OPS_UNITS in ops.conf)" >&2 ;;
+    project_ok)   echo "compose project not running: ${2:-} (see: ops ps)" >&2 ;;
+    *)            echo "invalid argument" >&2 ;;
+  esac
+  exit 2
+}
+mins() { local n=${1%[mh]}; [[ "$1" == *h ]] && echo $((n * 60)) || echo "$n"; }
+# expand space-separated globs from ops.conf into existing files
+globs() { local g f; for g in $1; do for f in $g; do [[ -e "$f" ]] && echo "$f"; done; done; }
+
+# ---------- modules ----------
+for m in $OPS_MODULES; do
+  [[ "$m" =~ ^[a-z0-9-]+$ && -r "$OPS_LIB/modules/$m.sh" ]] || { echo "ops: module not found: $m" >&2; exit 70; }
+  # shellcheck source=/dev/null
+  . "$OPS_LIB/modules/$m.sh"
+done
+
+usage() {
+  local c
+  {
+    echo "usage: ops <command>"
+    echo " read:"
+    for c in "${CMD_ORDER[@]}"; do [[ ${CMD_CLASS[$c]} == read ]] && printf '  %-14s %s\n' "$c" "${CMD_HELP[$c]}"; done
+    if [[ "$OPS_AGENT_PROFILE" == read-only ]]; then
+      echo " change (not available to $OPS_AGENT_USER: read-only profile):"
+    else
+      echo " change (always need approval):"
+    fi
+    for c in "${CMD_ORDER[@]}"; do [[ ${CMD_CLASS[$c]} == change ]] && printf '  %-14s %s\n' "$c" "${CMD_HELP[$c]}"; done
+  } >&2
+  return 0
+}
+
+name="${1:-}"
+case "$name" in
+  --policy)   # registry for harness/*/render-policy: name, class, arg shape
+    for c in "${CMD_ORDER[@]}"; do printf '%s\t%s\t%s\n' "$c" "${CMD_CLASS[$c]}" "${CMD_ARGS[$c]}"; done
+    printf 'profile\t%s\t%s\n' "$OPS_AGENT_PROFILE" "$OPS_AGENT_USER"
+    exit 0 ;;
+  ""|-h|--help|help) usage; exit 2 ;;
+esac
+[[ -n "${CMD_FUNC[$name]:-}" ]] || { usage; exit 2; }
+shift
+if [[ ${CMD_ARGS[$name]} == none && $# -gt 0 ]]; then echo "ops $name takes no arguments" >&2; exit 2; fi
+if [[ ${CMD_ARGS[$name]} == req && $# -eq 0 ]]; then usage; exit 2; fi
+if [[ ${CMD_CLASS[$name]} == change && "${SUDO_USER:-}" == "$OPS_AGENT_USER" && "$OPS_AGENT_PROFILE" != ask ]]; then
+  echo "ops $name: refused, $OPS_AGENT_USER has the read-only profile. Propose the change; a human runs it." >&2
+  exit 3
+fi
+"${CMD_FUNC[$name]}" "$@"
