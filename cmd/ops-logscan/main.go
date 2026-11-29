@@ -55,6 +55,7 @@ var (
 	trustedOwner map[string]bool
 	spaSites     map[string]bool
 	spaTol       int
+	phpEmpty     int // a .php answered 200 with fewer bytes was executed, not leaked
 	scannerUA    *regexp.Regexp
 )
 
@@ -99,6 +100,7 @@ func setup() {
 	trustedOwner = set(C.Words("OPS_LOGSCAN_TRUSTED_OWNERS", "root www-data nginx"))
 	spaSites = set(C.Words("OPS_LOGSCAN_SPA_SITES", ""))
 	spaTol = C.Int("OPS_LOGSCAN_SPA_TOLERANCE", 64)
+	phpEmpty = C.Int("OPS_LOGSCAN_PHP_EMPTY", 100)
 	ua := `zgrab|masscan|nmap|nikto|sqlmap|nuclei|httpx|gobuster|dirbuster|wpscan|censys|shodan|expanse|l9explore|internetmeasurement`
 	for _, x := range C.Words("OPS_LOGSCAN_SCANNER_UA", "") {
 		ua += "|" + regexp.QuoteMeta(x)
@@ -502,8 +504,13 @@ func analyse() *analysis {
 			dominant[site] = best
 		}
 	}
-	fallback := newCounter[string]()
+	fallback, phpRun := newCounter[string](), newCounter[string]()
 	for _, h := range hits {
+		// PHP runs wp-config.php/config.php and prints nothing: a near-empty 200 is not the source
+		if n, err := strconv.Atoi(h.size); err == nil && n < phpEmpty && strings.HasSuffix(strings.ToLower(h.npath), ".php") {
+			phpRun.add(h.site, 1)
+			continue
+		}
 		spa := false
 		if d, ok := dominant[h.site]; ok && spaSites[h.site] && h.size != "-" {
 			x, _ := strconv.Atoi(h.size)
@@ -515,6 +522,9 @@ func analyse() *analysis {
 		} else {
 			a.add("sensitive-path-200", "critical", h.site, h.c, h.method+" "+h.npath, h.t, h.trusted)
 		}
+	}
+	for _, site := range phpRun.order {
+		a.add("sensitive-php-executed", "info", site, "-", fmt.Sprintf("%d sensitive .php paths answered 200 with an empty body (executed, not leaked)", phpRun.n[site]), now, false)
 	}
 	for _, site := range fallback.order {
 		a.add("sensitive-path-fallback", "info", site, "-", fmt.Sprintf("%d sensitive paths answered with the home page (catch-all)", fallback.n[site]), now, false)

@@ -185,3 +185,12 @@ def test_declared_spa_site_with_varying_size(tmp_path):
     kinds = [i["kind"] for i in inc]
     assert "sensitive-path-fallback" in kinds
     assert kinds.count("sensitive-path-200") == 1       # the 20 KB /.git/config is still critical
+
+
+def test_php_executed_with_empty_body_is_not_a_leak(tmp_path):
+    lines = [line("8.8.8.8", "GET", "/wp-config.php", 200, size=5), line("8.8.8.8", "POST", "/wp-config.php", 200, size=31),
+             line("8.8.8.8", "GET", "/old/wp-config.php", 200, size=3100)]   # the source: a real leak
+    _, inc, *_ = run_scan(tmp_path, lines)
+    kinds = [i["kind"] for i in inc]
+    assert "sensitive-php-executed" in kinds
+    assert kinds.count("sensitive-path-200") == 1
