@@ -131,6 +131,23 @@ def test_refuses_a_directory_writable_by_others(env):
     env["file"].parent.chmod(0o777)
     try:
         r = ops(env, "sync", "--boot")
-        assert r.returncode != 0 and "not writable by group or others" in r.stderr
+        assert r.returncode != 0 and "not writable by others" in r.stderr
     finally:
         env["file"].parent.chmod(0o755)
+
+
+def test_group_writable_and_other_owners_only_when_configured(env):
+    d = env["file"].parent
+    d.chmod(0o775)
+    try:
+        assert ops(env, "sync", "--boot").returncode != 0
+        conf = Path(env["env"]["OPS_ETC"]) / "secrets.conf"
+        conf.write_text(conf.read_text() + "OPS_SECRETS_GROUP_WRITABLE_DIRS=yes\n")
+        assert ops(env, "sync", "--boot").returncode == 0
+        os.chown(d, 65534, 65534)
+        assert ops(env, "sync", "--boot").returncode != 0
+        conf.write_text(conf.read_text() + 'OPS_SECRETS_DIR_OWNERS="root nobody"\n')
+        r = ops(env, "sync", "--boot")
+        assert r.returncode == 0, r.stderr
+    finally:
+        os.chown(d, 0, 0); d.chmod(0o755)

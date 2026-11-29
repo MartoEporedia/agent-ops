@@ -348,7 +348,7 @@ def resolve(p, ban=False):
 
 def ignored(ip):
     """fail2ban ignoreip of the ban jail (addresses and networks)."""
-    jail = C.get("OPS_BAN_JAIL", "recidive")
+    jail = C.get("OPS_BAN_JAIL", "agent-ops")
     try:
         out = subprocess.run(["fail2ban-client", "get", jail, "ignoreip"], capture_output=True, text=True).stdout
     except FileNotFoundError:

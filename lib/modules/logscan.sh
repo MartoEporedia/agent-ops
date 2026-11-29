@@ -4,7 +4,7 @@
 # `ops ban <pseudonym>` is resolved by root.
 
 OPS_LOGSCAN=/usr/local/sbin/ops-logscan
-OPS_BAN_JAIL="${OPS_BAN_JAIL:-recidive}"
+OPS_BAN_JAIL="${OPS_BAN_JAIL:-agent-ops}"
 
 ops_incidents() {  # [kind-filter]: aggregated security incidents of the last window
   local f="$OPS_REPORTS/logscan/incidents.json" k="${1:-}"

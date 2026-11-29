@@ -121,6 +121,16 @@ $cmds
       > "$LIB/daily-report.prompt"
     sudo -u "$user" mkdir -p "$home/work/daily" "$home/work/security" "$home/work/remediation"
 
+    # jail for `ops ban` (module logscan): manual bans only, all ports
+    if [[ " $(conf OPS_MODULES "") " == *" logscan "* ]] && command -v fail2ban-client >/dev/null \
+       && [[ $(conf OPS_BAN_JAIL agent-ops) == agent-ops ]]; then
+      backup /etc/fail2ban/jail.d/agent-ops.local /etc/fail2ban/filter.d/agent-ops.conf
+      install -m 0644 "$HERE/etc/fail2ban/agent-ops.filter.conf" /etc/fail2ban/filter.d/agent-ops.conf
+      subst "$HERE/etc/fail2ban/agent-ops.jail.local" "BAN_ACTION=$(conf OPS_BAN_ACTION iptables-allports)" \
+        "BAN_TIME=$(conf OPS_BAN_TIME 1d)" > /etc/fail2ban/jail.d/agent-ops.local
+      fail2ban-client reload >/dev/null || echo "warning: fail2ban reload failed" >&2
+    fi
+
     # units and cron
     for u in ops-watch.service ops-watch.timer ops-secrets-sync.service ops-logscan.service ops-logscan.timer; do install -m 0644 "$HERE/systemd/$u" /etc/systemd/system/; done
     subst "$HERE/systemd/ops-daily-report.service" "AGENT_USER=$user" "AGENT_HOME=$home" > /etc/systemd/system/ops-daily-report.service
