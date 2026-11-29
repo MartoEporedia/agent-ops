@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""/usr/local/sbin/ops-logscan — deterministic log analysis (no LLM), root, hourly timer.
+
+Reads the nginx access logs (OPS_NGINX_ACCESS_GLOBS, opened safely: no symlinks) and the
+SSH journal, and writes only AGGREGATED, PSEUDONYMIZED results for the agent:
+
+  /var/lib/ops/reports/logscan/incidents.json   security incidents, deduplicated
+  /var/lib/ops/reports/logscan/paths.tsv        normalized routes by traffic (for e2e/smoke)
+  /var/lib/ops/reports/logscan/scanners.tsv     scanner noise, kept apart from real paths
+
+PII never reaches these files: clients become stable pseudonyms (HMAC-SHA256 with a
+root-only key, rotated monthly), e-mails/numbers/ids in paths are templated, query
+strings are dropped. To act on a pseudonym (`ops ban c-xxxx`), root resolves it through
+pseudonyms.json (root-only, entries expire after OPS_LOGSCAN_RETENTION_DAYS).
+
+  ops-logscan            analyse the last OPS_LOGSCAN_WINDOW hours (default 24)
+  ops-logscan --resolve <pseudonym>   print the real value (root only; used by `ops ban`)
+"""
+import datetime
+import glob
+import hashlib
+import hmac
+import ipaddress
+import pwd
+import json
+import os
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import time
+from collections import Counter, defaultdict
+
+
+def load_conf(path):
+    conf = {}
+    try:
+        for line in open(path):
+            m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)(\+?)=(.*)$', line)
+            if m:
+                try:
+                    val = " ".join(shlex.split(m.group(3), comments=True))
+                except ValueError:
+                    continue
+                conf[m.group(1)] = (conf.get(m.group(1), "") + " " + val).strip() if m.group(2) else val
+    except OSError:
+        pass
+    return conf
+
+
+C = load_conf(os.environ.get("OPS_CONF", "/etc/ops/ops.conf") if "SUDO_USER" not in os.environ else "/etc/ops/ops.conf")
+MODULES = C.get("OPS_MODULES", "").split()
+OUT = os.path.join(C.get("OPS_REPORTS", "/var/lib/ops/reports"), "logscan")
+STATE = C.get("OPS_LOGSCAN_STATE", "/var/lib/ops/logscan")
+WINDOW_H = int(C.get("OPS_LOGSCAN_WINDOW", "24"))
+RETENTION_D = int(C.get("OPS_LOGSCAN_RETENTION_DAYS", "14"))
+ACCESS_GLOBS = C.get("OPS_NGINX_ACCESS_GLOBS", "/var/log/nginx/access.log").split()
+if "cloudpanel" in MODULES:
+    ACCESS_GLOBS.append("/home/*/logs/nginx/access.log")
+BRUTE = int(C.get("OPS_LOGSCAN_BRUTE", "30"))      # 401/403 per client in the window
+FLOOD = int(C.get("OPS_LOGSCAN_FLOOD", "5000"))    # requests per client in the window
+SPIKE_5XX = int(C.get("OPS_LOGSCAN_5XX", "50"))    # 5xx per site in the window
+SSH_FAIL = int(C.get("OPS_LOGSCAN_SSH_FAIL", "20"))
+# Only addresses seen in logs owned by these users (in a directory not writable by others)
+# can be banned: a site user could otherwise write fake lines into a log it owns.
+TRUSTED_OWNERS = C.get("OPS_LOGSCAN_TRUSTED_OWNERS", "root www-data nginx").split()
+METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+
+SENSITIVE = re.compile(r"(^|/)(\.env|\.git|\.svn|\.hg|\.DS_Store|wp-config\.php|config\.php|\.aws|\.ssh|id_rsa|"
+                       r"phpinfo\.php|server-status|actuator|\.well-known/security\.txt$)|/wp-login\.php|/xmlrpc\.php|"
+                       r"/phpmyadmin|/adminer|/vendor/phpunit|/cgi-bin/|/boaform|/HNAP1", re.I)
+ATTACK = {
+    "traversal": re.compile(r"\.\./|%2e%2e|%252e", re.I),
+    "sqli": re.compile(r"(union(\s|%20|\+)+select|'(\s|%20)*or(\s|%20)+'?1|sleep\(|benchmark\(|information_schema)", re.I),
+    "xss": re.compile(r"(<script|%3cscript|javascript:|onerror=)", re.I),
+    "rce": re.compile(r"(;|%3b|\|)(\s|%20)*(wget|curl|sh|bash)\b|\$\{jndi:|/bin/sh", re.I),
+}
+# Tools that only scanners use. curl, python-requests and Go clients are left out on purpose:
+# health checks and legitimate API clients use them too. Add your own with OPS_LOGSCAN_SCANNER_UA.
+SCANNER_UA = re.compile(r"(zgrab|masscan|nmap|nikto|sqlmap|nuclei|httpx|gobuster|dirbuster|wpscan|"
+                        r"censys|shodan|expanse|l9explore|internetmeasurement"
+                        + "".join("|" + re.escape(x) for x in C.get("OPS_LOGSCAN_SCANNER_UA", "").split()) + ")", re.I)
+LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \S+(?: "[^"]*" "([^"]*)")?')
+
+
+# ---------------- pseudonyms ----------------
+
+def _key():
+    """Monthly key, root-only. Old keys are deleted: old pseudonyms then link to nothing."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    month = time.strftime("%Y%m", time.gmtime())
+    path = os.path.join(STATE, f"key-{month}")
+    if not os.path.exists(path):
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, secrets.token_bytes(32))
+        os.close(fd)
+    for old in glob.glob(os.path.join(STATE, "key-*")):
+        if old != path:
+            os.unlink(old)
+    return open(path, "rb").read()
+
+
+class Pseudonyms:
+    def __init__(self):
+        self.key = _key()
+        self.path = os.path.join(STATE, "pseudonyms.json")
+        try:
+            self.map = json.load(open(self.path))
+        except (OSError, ValueError):
+            self.map = {}
+        cut = time.time() - RETENTION_D * 86400
+        self.map = {k: v for k, v in self.map.items() if v.get("seen", 0) >= cut}
+
+    def of(self, value, kind="c", protected=False):
+        """protected: e.g. a successful SSH login, never banned."""
+        p = f"{kind}-" + hmac.new(self.key, value.encode(), hashlib.sha256).hexdigest()[:10]
+        e = self.map.get(p, {"value": value})
+        e["seen"] = time.time()
+        e["protected"] = e.get("protected", False) or protected
+        e.setdefault("bannable", False)
+        self.map[p] = e
+        return p
+
+    def mark(self, p, bannable):
+        self.map[p]["bannable"] = self.map[p].get("bannable", False) or bannable
+
+    def save(self):
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(self.map, f)
+        os.replace(tmp, self.path)
+
+
+# ---------------- normalization ----------------
+
+def normalize(path):
+    p = path.split("?", 1)[0].split("#", 1)[0][:200]
+    p = re.sub(r"[^/]+@[^/]+\.[a-z]{2,}", "{email}", p, flags=re.I)
+    p = re.sub(r"/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=/|$)", "/{uuid}", p, flags=re.I)
+    p = re.sub(r"/[0-9a-f]{16,}(?=/|$)", "/{hex}", p, flags=re.I)
+    p = re.sub(r"/\d+(?=/|$)", "/{id}", p)
+    p = re.sub(r"/[A-Za-z0-9_-]{24,}(?=/|$)", "/{token}", p)
+    # what reaches the agent: a safe character set, short segments (no free text)
+    p = "/".join(seg if re.fullmatch(r"\{[a-z]+\}|[A-Za-z0-9._-]{0,24}", seg) else "{x}" for seg in p.split("/"))
+    return p[:120] or "/"
+
+
+# ---------------- reading ----------------
+
+def read_lines(path, max_bytes=64 << 20):
+    """(lines, trusted). Opened once; every check runs on the descriptors: the file is the
+    path itself (no symlink), a regular file, and trusted if it and its directory are owned
+    by OPS_LOGSCAN_TRUSTED_OWNERS and the directory is not writable by others."""
+    try:
+        dfd = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return [], False
+    try:
+        fd = os.open(os.path.basename(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    except OSError:
+        os.close(dfd)
+        return [], False
+    try:
+        st, dst = os.fstat(fd), os.fstat(dfd)
+        if os.readlink(f"/proc/self/fd/{fd}") != path or not stat.S_ISREG(st.st_mode):
+            return [], False
+        try:
+            owners = {pwd.getpwuid(st.st_uid).pw_name, pwd.getpwuid(dst.st_uid).pw_name}
+        except KeyError:
+            owners = {"?"}
+        trusted = owners <= set(TRUSTED_OWNERS) and not dst.st_mode & 0o002
+        os.lseek(fd, max(0, st.st_size - max_bytes), os.SEEK_SET)
+        data = b""
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            data += b
+        return data.decode(errors="replace").splitlines(), trusted
+    finally:
+        os.close(fd)
+        os.close(dfd)
+
+
+def site_of(path):
+    m = re.match(r"^/home/([^/]+)/", path)
+    return m.group(1) if m else "default"
+
+
+def analyse(now=None):
+    now = now or time.time()
+    cut = now - WINDOW_H * 3600
+    ps = Pseudonyms()
+    inc = {}
+
+    def add(kind, severity, where, client, detail, t, trusted=False):
+        # a client becomes bannable only through an incident whose evidence is trusted
+        if trusted and client != "-":
+            ps.mark(client, bannable=True)
+        k = (kind, where, client, detail)
+        e = inc.setdefault(k, {"kind": kind, "severity": severity, "where": where, "client": client,
+                               "detail": detail, "count": 0, "first": t, "last": t})
+        e["count"] += 1
+        e["first"], e["last"] = min(e["first"], t), max(e["last"], t)
+
+    per_client = Counter(); denied = Counter(); s5 = Counter()
+    routes = defaultdict(Counter); scanners = Counter()
+    for g in ACCESS_GLOBS:
+        for f in glob.glob(g):
+            if os.path.realpath(f) != f:
+                continue
+            site = site_of(f)
+            lines, trusted = read_lines(f)
+            for line in lines:
+                m = LINE.match(line)
+                if not m:
+                    continue
+                ip, ts, method, path, status, ua = m.groups()
+                try:   # the log carries its own offset: honour it whatever the host timezone
+                    t = datetime.datetime.strptime(ts, "%d/%b/%Y:%H:%M:%S %z").timestamp()
+                except ValueError:
+                    continue
+                if t < cut:
+                    continue
+                try:
+                    ipaddress.ip_address(ip)
+                except ValueError:
+                    continue
+                c = ps.of(ip)
+                st = int(status)
+                method = method if method in METHODS else "OTHER"
+                per_client[(site, c, trusted)] += 1
+                npath = normalize(path)
+                attack = next((n for n, rx in ATTACK.items() if rx.search(path)), None)
+                sensitive = bool(SENSITIVE.search(path.split("?", 1)[0]))
+                scanner = bool(ua and SCANNER_UA.search(ua))
+                if attack:
+                    add(f"attack:{attack}", "high" if st < 400 else "medium", site, c, f"{method} {npath} -> {st}", t, trusted)
+                if sensitive:
+                    if st == 200:
+                        add("sensitive-path-200", "critical", site, c, f"{method} {npath}", t, trusted)
+                    scanners[(site, npath)] += 1
+                elif scanner or attack:
+                    scanners[(site, npath)] += 1
+                else:
+                    routes[(site, method, npath)][f"{status[0]}xx"] += 1
+                if st in (401, 403):
+                    denied[(site, c, trusted)] += 1
+                if st >= 500:
+                    s5[site] += 1
+    for (site, c, tr), n in denied.items():
+        if n >= BRUTE:
+            add("brute-force", "high", site, c, f"{n} denied requests (401/403)", now, tr)
+    for (site, c, tr), n in per_client.items():
+        if n >= FLOOD:
+            add("flood", "medium", site, c, f"{n} requests", now, tr)
+    for site, n in s5.items():
+        if n >= SPIKE_5XX:
+            add("5xx-spike", "medium", site, "-", f"{n} responses 5xx", now)
+    ssh(ps, add, cut, now)
+    ps.save()
+    return inc, routes, scanners
+
+
+def valid_ip(v):
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        return False
+
+
+def ssh(ps, add, cut, now):
+    try:
+        out = subprocess.run(["journalctl", "-u", "ssh", "-u", "sshd", "--since", f"@{int(cut)}", "--no-pager",
+                              "-o", "short-unix"], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return
+    fails = Counter()
+    for line in out.splitlines():
+        try:
+            t = float(line.split()[0])
+        except (ValueError, IndexError):
+            continue
+        # sshd messages, anchored on the fixed tail: a user name cannot fake the address
+        m = re.search(r"sshd\[\d+\]: Accepted (\w+) for (\S{1,64}) from (\S+) port \d+(?: ssh2)?(?:: \S+ (SHA256:\S+))?$", line)
+        if m and valid_ip(m.group(3)):
+            add("ssh-login", "info", "ssh", ps.of(m.group(3), protected=True),
+                f"{m.group(1)} as {ps.of(m.group(2), 'u')}" + (f" key {m.group(4)[:20]}" if m.group(4) else ""), t)
+            continue
+        m = re.search(r"sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?\S{0,64}|Invalid user \S{0,64}) from (\S+) port \d+(?: ssh2)?$", line)
+        if m and valid_ip(m.group(1)):
+            fails[ps.of(m.group(1))] += 1
+    for c, n in fails.items():
+        if n >= SSH_FAIL:
+            add("ssh-brute-force", "medium", "ssh", c, f"{n} failed attempts", now, True)
+
+
+def write(inc, routes, scanners):
+    os.makedirs(OUT, mode=0o700, exist_ok=True)
+    order = {"critical": 0, "high": 1, "medium": 2, "info": 3}
+    items = sorted(inc.values(), key=lambda e: (order[e["severity"]], -e["count"]))
+    for e in items:
+        e["first"] = time.strftime("%FT%TZ", time.gmtime(e["first"]))
+        e["last"] = time.strftime("%FT%TZ", time.gmtime(e["last"]))
+    with open(os.path.join(OUT, "incidents.json"), "w") as f:
+        json.dump({"window_hours": WINDOW_H, "generated": time.strftime("%FT%TZ", time.gmtime()),
+                   "incidents": items}, f, indent=1)
+    with open(os.path.join(OUT, "paths.tsv"), "w") as f:
+        f.write("requests\tsite\tmethod\tpath\t2xx\t3xx\t4xx\t5xx\n")
+        for (site, method, p), c in sorted(routes.items(), key=lambda kv: -sum(kv[1].values())):
+            f.write(f"{sum(c.values())}\t{site}\t{method}\t{p}\t{c['2xx']}\t{c['3xx']}\t{c['4xx']}\t{c['5xx']}\n")
+    with open(os.path.join(OUT, "scanners.tsv"), "w") as f:
+        f.write("requests\tsite\tpath\n")
+        for (site, p), n in scanners.most_common(500):
+            f.write(f"{n}\t{site}\t{p}\n")
+    for name in ("incidents.json", "paths.tsv", "scanners.tsv"):
+        os.chmod(os.path.join(OUT, name), 0o600)
+
+
+def resolve(p, ban=False):
+    if not re.fullmatch(r"[cu]-[0-9a-f]{10}", p or ""):
+        print("invalid pseudonym", file=sys.stderr)
+        return 2
+    try:
+        v = json.load(open(os.path.join(STATE, "pseudonyms.json"))).get(p)
+    except (OSError, ValueError):
+        v = None
+    if not v:
+        print("unknown or expired pseudonym", file=sys.stderr)
+        return 3
+    if ban:
+        ip = ipaddress.ip_address(v["value"])
+        if v.get("protected"):
+            print("refused: this client has logged in over SSH (it may be you)", file=sys.stderr); return 4
+        if not v.get("bannable"):
+            print("refused: no incident from a trusted log (a site user could have written it)", file=sys.stderr); return 4
+        if ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            print("refused: not a public address", file=sys.stderr); return 4
+        if ignored(ip):
+            print("refused: in fail2ban ignoreip", file=sys.stderr); return 4
+    print(v["value"])
+    return 0
+
+
+def ignored(ip):
+    """fail2ban ignoreip of the ban jail (addresses and networks)."""
+    jail = C.get("OPS_BAN_JAIL", "recidive")
+    try:
+        out = subprocess.run(["fail2ban-client", "get", jail, "ignoreip"], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return False
+    for tok in re.findall(r"[0-9a-fA-F:.]+(?:/\d+)?", out):
+        try:
+            if ip in ipaddress.ip_network(tok, strict=False):
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def main():
+    if sys.argv[1:2] in (["--resolve"], ["--resolve-for-ban"]):
+        sys.exit(resolve(sys.argv[2] if len(sys.argv) > 2 else "", ban=sys.argv[1] == "--resolve-for-ban"))
+    write(*analyse())
+
+
+if __name__ == "__main__":
+    main()

@@ -59,6 +59,7 @@ case "${1:-}" in
     install -m 0755 "$HERE/bin/ops-scan" /usr/local/sbin/ops-scan
     install -m 0700 "$HERE/bin/ops-watch" /usr/local/sbin/ops-watch
     install -m 0700 "$HERE/bin/ops-notify" /usr/local/sbin/ops-notify
+    install -m 0700 "$HERE/bin/ops-logscan" /usr/local/sbin/ops-logscan
     install -m 0755 "$HERE/bin/ops-report-fetch" /usr/local/bin/ops-report-fetch
     install -m 0700 "$HERE/bin/ops-secrets" "$LIB/bin/ops-secrets"
     install -m 0755 "$HERE/bin/daily-report" "$LIB/bin/daily-report"
@@ -114,13 +115,14 @@ $cmds
     esac
 
     extra=""; for m in $(conf OPS_MODULES ""); do case $m in
-      nginx-logs) extra+=", \`ops web 24h\`, \`ops nginx-errors 24h\`" ;; wordpress) extra+=", \`ops wp\`" ;; esac; done
+      nginx-logs) extra+=", \`ops web 24h\`, \`ops nginx-errors 24h\`" ;; wordpress) extra+=", \`ops wp\`" ;;
+      logscan) extra+=", \`ops incidents\`, \`ops paths 50\`" ;; esac; done
     subst "$HERE/templates/daily-report.prompt.tmpl" "HOST=$host" "OWNER=$owner" "EXTRA_COMMANDS=$extra" \
       > "$LIB/daily-report.prompt"
     sudo -u "$user" mkdir -p "$home/work/daily" "$home/work/security" "$home/work/remediation"
 
     # units and cron
-    for u in ops-watch.service ops-watch.timer ops-secrets-sync.service; do install -m 0644 "$HERE/systemd/$u" /etc/systemd/system/; done
+    for u in ops-watch.service ops-watch.timer ops-secrets-sync.service ops-logscan.service ops-logscan.timer; do install -m 0644 "$HERE/systemd/$u" /etc/systemd/system/; done
     subst "$HERE/systemd/ops-daily-report.service" "AGENT_USER=$user" "AGENT_HOME=$home" > /etc/systemd/system/ops-daily-report.service
     subst "$HERE/systemd/ops-daily-report.timer" "DAILY_TIME=$daily" > /etc/systemd/system/ops-daily-report.timer
     scan=$(conf OPS_SCAN_TIME 03:40)
@@ -176,6 +178,8 @@ print(ids.pop() if len(ids)==1 else "")')
     [[ -s /etc/ops/notify.env ]] || { echo "first: install.sh notify" >&2; exit 1; }
     /usr/local/sbin/ops-watch      # first run: baseline + "ops-watch active" message
     systemctl enable --now ops-watch.timer ops-daily-report.timer
+    if [[ " $(conf OPS_MODULES "") " == *" logscan "* ]]; then systemctl enable --now ops-logscan.timer
+    else systemctl disable --now ops-logscan.timer 2>/dev/null || true; fi
     [[ -s /etc/ops/secrets.conf ]] && grep -q '^OPS_SECRETS_BACKEND=[a-z]' /etc/ops/secrets.conf \
       && ! grep -q '^OPS_SECRETS_BACKEND=none' /etc/ops/secrets.conf && systemctl enable ops-secrets-sync.service
     systemctl list-timers ops-watch.timer ops-daily-report.timer --no-pager
