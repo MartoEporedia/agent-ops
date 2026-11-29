@@ -1,0 +1,7 @@
+# gitleaks: default rules, plus the test that feeds fake tokens to the redaction code.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "fake tokens used to test redaction"
+paths = ['''internal/redact/redact_test\.go''']

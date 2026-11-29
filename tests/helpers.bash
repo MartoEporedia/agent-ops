@@ -29,4 +29,16 @@ OPS_REPORTS=$T/reports
 OPS_LOG=$T/actions.log
 CONF
   OPS="$REPO/bin/ops"
+  # OPS_BIN: run the suite against another implementation (the Go binary built with
+  # -tags testhooks, which honours OPS_CONF also when SUDO_USER is set)
+  if [[ -n "${OPS_BIN:-}" ]]; then OPS="$OPS_BIN"; fi
+}
+
+# sudo_ops: a copy of ops that behaves as under sudo but reads the test config
+make_sudo_ops() {
+  if [[ -n "${OPS_BIN:-}" ]]; then ln -sf "$OPS_BIN" "$T/ops-sudo"
+  else
+    sed -e "s#^  OPS_CONF=/etc/ops/ops.conf#  OPS_CONF=$OPS_CONF#; s#^  OPS_LIB=/usr/local/lib/agent-ops#  OPS_LIB=$OPS_LIB#" "$OPS" > "$T/ops-sudo"
+    chmod +x "$T/ops-sudo"
+  fi
 }
