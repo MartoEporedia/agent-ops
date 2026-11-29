@@ -55,6 +55,7 @@ var (
 	trustedOwner map[string]bool
 	spaSites     map[string]bool
 	spaTol       int
+	phpEmpty     int // a .php answered 200 with fewer bytes was executed, not leaked
 	scannerUA    *regexp.Regexp
 )
 
@@ -72,10 +73,13 @@ var (
 		{"xss", regexp.MustCompile(`(?i)(<script|%3cscript|javascript:|onerror=)`)},
 		{"rce", regexp.MustCompile(`(?i)(;|%3b|\|)(\s|%20)*(wget|curl|sh|bash)\b|\$\{jndi:|/bin/sh`)},
 	}
-	lineRe  = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "[^"]*" "([^"]*)")?`)
-	loginRe = regexp.MustCompile(`(?i)^(/[A-Za-z0-9_-]{1,40})?/(wp-login|xmlrpc)\.php$`)
-	sshOK   = regexp.MustCompile(`sshd\[\d+\]: Accepted (\w+) for (\S{1,64}) from (\S+) port \d+(?: ssh2)?(?:: \S+ (SHA256:\S+))?$`)
-	sshBad  = regexp.MustCompile(`sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?\S{0,64}|Invalid user \S{0,64}) from (\S+) port \d+(?: ssh2)?$`)
+	lineRe = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "[^"]*" "([^"]*)")?`)
+	// the whole raw path (no query): an optional directory, then the config file; no
+	// PATH_INFO, no other .php segment, nothing under phpunit/cgi-bin/uploads
+	configPHP = regexp.MustCompile(`(?i)^(/[A-Za-z0-9_-]{1,40})?/(wp-config|config)\.php$`)
+	loginRe   = regexp.MustCompile(`(?i)^(/[A-Za-z0-9_-]{1,40})?/(wp-login|xmlrpc)\.php$`)
+	sshOK     = regexp.MustCompile(`sshd\[\d+\]: Accepted (\w+) for (\S{1,64}) from (\S+) port \d+(?: ssh2)?(?:: \S+ (SHA256:\S+))?$`)
+	sshBad    = regexp.MustCompile(`sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?\S{0,64}|Invalid user \S{0,64}) from (\S+) port \d+(?: ssh2)?$`)
 )
 
 func setup() {
@@ -99,6 +103,7 @@ func setup() {
 	trustedOwner = set(C.Words("OPS_LOGSCAN_TRUSTED_OWNERS", "root www-data nginx"))
 	spaSites = set(C.Words("OPS_LOGSCAN_SPA_SITES", ""))
 	spaTol = C.Int("OPS_LOGSCAN_SPA_TOLERANCE", 64)
+	phpEmpty = C.Int("OPS_LOGSCAN_PHP_EMPTY", 64)
 	ua := `zgrab|masscan|nmap|nikto|sqlmap|nuclei|httpx|gobuster|dirbuster|wpscan|censys|shodan|expanse|l9explore|internetmeasurement`
 	for _, x := range C.Words("OPS_LOGSCAN_SCANNER_UA", "") {
 		ua += "|" + regexp.QuoteMeta(x)
@@ -395,9 +400,9 @@ func analyse() *analysis {
 	var loginOrder []string
 	homeSize := map[string]map[string]int{}
 	type hit struct {
-		site, c, method, npath, size string
-		t                            float64
-		trusted                      bool
+		site, c, method, npath, size, raw string
+		t                                 float64
+		trusted                           bool
 	}
 	var hits []hit
 
@@ -467,7 +472,7 @@ func analyse() *analysis {
 					a.scanners.add([2]string{site, npath}, 1)
 				case isSens:
 					if st == 200 {
-						hits = append(hits, hit{site, c, method, npath, size, t, trusted})
+						hits = append(hits, hit{site, c, method, npath, size, raw, t, trusted})
 					}
 					a.scanners.add([2]string{site, npath}, 1)
 				case scanner || attack != "":
@@ -504,6 +509,13 @@ func analyse() *analysis {
 	}
 	fallback := newCounter[string]()
 	for _, h := range hits {
+		// PHP runs wp-config.php/config.php and prints nothing: a near-empty 200 is not the source
+		// only config files, matched on the exact last segment: exploit paths such as
+		// /vendor/phpunit/.../eval-stdin.php also answer 200 with a small body and stay critical
+		if n, err := strconv.Atoi(h.size); err == nil && n < phpEmpty && configPHP.MatchString(h.raw) {
+			a.add("sensitive-php-executed", "info", h.site, h.c, h.method+" "+h.npath+" (empty body: executed, not leaked)", h.t, h.trusted)
+			continue
+		}
 		spa := false
 		if d, ok := dominant[h.site]; ok && spaSites[h.site] && h.size != "-" {
 			x, _ := strconv.Atoi(h.size)

@@ -91,6 +91,10 @@ WP_LOGIN_FLOOD = int(C.get("OPS_LOGSCAN_WP_LOGIN", "50"))
 # (nonces), because the operator, not the log, vouches for the fallback.
 SPA_SITES = set(C.get("OPS_LOGSCAN_SPA_SITES", "").split())
 SPA_TOLERANCE = int(C.get("OPS_LOGSCAN_SPA_TOLERANCE", "64"))
+PHP_EMPTY = int(C.get("OPS_LOGSCAN_PHP_EMPTY", "64"))
+# the whole raw path (no query): an optional directory, then the config file; no PATH_INFO,
+# no other .php segment, nothing under phpunit/cgi-bin/uploads
+CONFIG_PHP = re.compile(r"(/[A-Za-z0-9_-]{1,40})?/(wp-config|config)\.php", re.I)   # a .php 200 with fewer bytes was executed, not leaked
 
 
 # ---------------- pseudonyms ----------------
@@ -258,7 +262,7 @@ def analyse(now=None):
                     scanners[(site, npath)] += 1
                 elif sensitive:
                     if st == 200:
-                        sensitive_hits.append((site, c, method, npath, size, t, trusted))
+                        sensitive_hits.append((site, c, method, npath, size, t, trusted, path.split("?", 1)[0]))
                     scanners[(site, npath)] += 1
                 elif scanner or attack:
                     scanners[(site, npath)] += 1
@@ -272,7 +276,13 @@ def analyse(now=None):
     # fallback (the app, not the file): reported once per site as info, not as a leak
     fallback = Counter()
     dominant = {site: sz for site, cnt in home_size.items() for sz, n in [cnt.most_common(1)[0]] if n >= 3}
-    for site, c, method, npath, size, t, tr in sensitive_hits:
+    for site, c, method, npath, size, t, tr, raw in sensitive_hits:
+        # PHP runs wp-config.php/config.php and prints nothing: a near-empty 200 is not the source
+        # only config files, matched on the exact last segment: exploit paths such as
+        # /vendor/phpunit/.../eval-stdin.php also answer 200 with a small body and stay critical
+        if size.isdigit() and int(size) < PHP_EMPTY and CONFIG_PHP.fullmatch(raw):
+            add("sensitive-php-executed", "info", site, c, f"{method} {npath} (empty body: executed, not leaked)", t, tr)
+            continue
         spa = site in SPA_SITES and site in dominant and size != "-" \
             and abs(int(size) - int(dominant[site])) <= SPA_TOLERANCE
         if spa or (size != "-" and dominant.get(site) == size):

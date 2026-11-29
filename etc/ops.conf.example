@@ -51,6 +51,8 @@ OPS_AUTO_ACTIONS=""
 # sites that answer any path with their index page (SPA): sensitive paths answered with a
 # page of about the same size (+-OPS_LOGSCAN_SPA_TOLERANCE bytes) are reported as fallback
 # OPS_LOGSCAN_SPA_SITES="my-spa-site"  OPS_LOGSCAN_SPA_TOLERANCE=64
+# wp-config.php/config.php answered 200 with fewer bytes than this was executed, not leaked
+# OPS_LOGSCAN_PHP_EMPTY=64
 # fail2ban jail used by `ops ban`: the installer creates "agent-ops" (manual bans only,
 # every port; use OPS_BAN_ACTION=ufw on ufw hosts if you prefer)
 # OPS_BAN_JAIL=agent-ops  OPS_BAN_ACTION=iptables-allports  OPS_BAN_TIME=1d
