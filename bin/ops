@@ -40,6 +40,11 @@ OPS_NGINX_ERROR_GLOBS="/var/log/nginx/error.log"
 OPS_NGINX_ACCESS_GLOBS="/var/log/nginx/access.log"
 OPS_ROUTES_CONTAINER=""
 OPS_SCAN_TIME="03:40"
+# Autonomy: change commands the agent may run WITHOUT human approval, each with a rate
+# limit (count/period, period in m/h/d; default 3/1h). Empty = every change needs a human.
+#   OPS_AUTO_ACTIONS="restart=3/1h ban=20/1h"
+OPS_AUTO_ACTIONS=""
+OPS_AUTO_STATE=/var/lib/ops/auto
 # shellcheck source=/dev/null
 [[ -r "$OPS_CONF" ]] && . "$OPS_CONF"
 
@@ -144,10 +149,50 @@ usage() {
   return 0
 }
 
+# auto_limit <command> → "count seconds" if the command is autonomous, nothing otherwise
+auto_limit() {
+  local a n spec cnt per unit
+  for a in $OPS_AUTO_ACTIONS; do
+    n=${a%%=*}; [[ "$n" == "$1" ]] || continue
+    spec=${a#*=}; [[ "$a" == *=* ]] || spec=3/1h
+    [[ "$spec" =~ ^([0-9]{1,4})/([0-9]{1,4})([mhd])$ ]] || { echo "ops: bad OPS_AUTO_ACTIONS entry: $a" >&2; exit 70; }
+    cnt=${BASH_REMATCH[1]}; per=${BASH_REMATCH[2]}; unit=${BASH_REMATCH[3]}
+    case $unit in m) per=$((per * 60)) ;; h) per=$((per * 3600)) ;; d) per=$((per * 86400)) ;; esac
+    echo "$cnt $per"; return 0
+  done
+  return 0
+}
+
+# An autonomous action: rate limit, run, audit, notify the operator in any case.
+run_auto() {
+  local name="$1" lim cnt per now f recent rc; shift
+  lim=$(auto_limit "$name"); read -r cnt per <<<"$lim"
+  install -d -m 0700 "$OPS_AUTO_STATE"; f="$OPS_AUTO_STATE/$name"; now=$(date +%s); touch "$f"
+  recent=$(awk -v c=$((now - per)) '$1 >= c' "$f" 2>/dev/null | wc -l)
+  if (( recent >= cnt )); then
+    audit "auto-refused $name $* (limit $cnt per ${per}s)"
+    echo "autonomous action REFUSED, limit reached ($cnt per ${per}s): ops $name $*" | "$OPS_NOTIFY" || true
+    echo "ops $name: refused, autonomous limit reached ($cnt per ${per}s). Ask a human." >&2
+    exit 4
+  fi
+  { awk -v c=$((now - per)) '$1 >= c' "$f" 2>/dev/null; echo "$now"; } > "$f.tmp" && mv -f "$f.tmp" "$f"
+  set +e; "${CMD_FUNC[$name]}" "$@"; rc=$?; set -e
+  audit "auto $name $* rc=$rc"
+  echo "autonomous action: ops $name $* -> $([[ $rc == 0 ]] && echo ok || echo "FAILED rc=$rc")" | "$OPS_NOTIFY" || true
+  exit "$rc"
+}
+
+for _a in $OPS_AUTO_ACTIONS; do   # validate once, here: errors inside $(auto_limit) cannot exit
+  [[ "$_a" =~ ^[a-z][a-z0-9-]*(=[0-9]{1,4}/[0-9]{1,4}[mhd])?$ ]] || { echo "ops: bad OPS_AUTO_ACTIONS entry: $_a" >&2; exit 70; }
+done
+
 name="${1:-}"
 case "$name" in
-  --policy)   # registry for harness/*/render-policy: name, class, arg shape
-    for c in "${CMD_ORDER[@]}"; do printf '%s\t%s\t%s\n' "$c" "${CMD_CLASS[$c]}" "${CMD_ARGS[$c]}"; done
+  --policy)   # registry for harness/*/render.py: name, class, arg shape, auto
+    for c in "${CMD_ORDER[@]}"; do
+      a=""; [[ ${CMD_CLASS[$c]} == change && -n "$(auto_limit "$c")" ]] && a=auto
+      printf '%s\t%s\t%s\t%s\n' "$c" "${CMD_CLASS[$c]}" "${CMD_ARGS[$c]}" "$a"
+    done
     printf 'profile\t%s\t%s\n' "$OPS_AGENT_PROFILE" "$OPS_AGENT_USER"
     exit 0 ;;
   ""|-h|--help|help) usage; exit 2 ;;
@@ -156,6 +201,9 @@ esac
 shift
 if [[ ${CMD_ARGS[$name]} == none && $# -gt 0 ]]; then echo "ops $name takes no arguments" >&2; exit 2; fi
 if [[ ${CMD_ARGS[$name]} == req && $# -eq 0 ]]; then usage; exit 2; fi
+if [[ ${CMD_CLASS[$name]} == change && "${SUDO_USER:-}" == "$OPS_AGENT_USER" && -n "$(auto_limit "$name")" ]]; then
+  run_auto "$name" "$@"
+fi
 if [[ ${CMD_CLASS[$name]} == change && "${SUDO_USER:-}" == "$OPS_AGENT_USER" && "$OPS_AGENT_PROFILE" != ask ]]; then
   echo "ops $name: refused, $OPS_AGENT_USER has the read-only profile. Propose the change; a human runs it." >&2
   exit 3

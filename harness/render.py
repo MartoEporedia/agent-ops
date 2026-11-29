@@ -48,13 +48,15 @@ def load_policy(path):
         f = line.split("\t")
         if f[0] == "profile":
             profile, user = f[1], f[2]
-        elif len(f) == 3:
-            cmds.append({"name": f[0], "class": f[1], "args": f[2]})
+        elif len(f) >= 3:
+            cmds.append({"name": f[0], "class": f[1], "args": f[2], "auto": len(f) > 3 and f[3] == "auto"})
     return cmds, profile, user
 
 
 def decision(cmd, profile):
-    if cmd["class"] == "read":
+    # autonomous change commands (OPS_AUTO_ACTIONS) run without asking; ops rate-limits,
+    # audits and notifies them
+    if cmd["class"] == "read" or cmd.get("auto"):
         return "allow"
     return "ask" if profile == "ask" else "deny"
 

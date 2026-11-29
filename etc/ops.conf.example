@@ -30,3 +30,10 @@ OPS_ROUTES_CONTAINER=""
 OPS_CERT_GLOBS="/etc/letsencrypt/live/*/cert.pem"
 OPS_NGINX_ERROR_GLOBS="/var/log/nginx/error.log"
 OPS_NGINX_ACCESS_GLOBS="/var/log/nginx/access.log"
+
+# Autonomy: change commands the agent may run WITHOUT asking a human, each with a rate
+# limit (count/period, m/h/d; default 3/1h). Every autonomous action is audited and
+# notified; over the limit it is refused and notified. Empty = every change needs a human.
+# Works with any profile: with read-only, these are the only changes the agent can make.
+OPS_AUTO_ACTIONS=""
+# OPS_AUTO_ACTIONS="restart=3/1h ban=20/1h"
