@@ -71,7 +71,13 @@ case "${1:-}" in
     install -m 0755 "$HERE/bin/ops-scan" /usr/local/sbin/ops-scan
     install -m 0700 "$HERE/bin/ops-watch" /usr/local/sbin/ops-watch
     install -m 0700 "$HERE/bin/ops-notify" /usr/local/sbin/ops-notify
-    install -m 0700 "$HERE/bin/ops-logscan" /usr/local/sbin/ops-logscan
+    if [[ -x "$HERE/build/ops-logscan-linux-$arch" && $(conf OPS_IMPL go) == go ]]; then
+      (cd "$HERE/build" && grep " ops-logscan-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
+        || { echo "checksum of build/ops-logscan-linux-$arch does not match SHA256SUMS" >&2; exit 1; }
+      install -m 0700 "$HERE/build/ops-logscan-linux-$arch" /usr/local/sbin/ops-logscan
+    else
+      install -m 0700 "$HERE/bin/ops-logscan" /usr/local/sbin/ops-logscan
+    fi
     install -m 0755 "$HERE/bin/ops-report-fetch" /usr/local/bin/ops-report-fetch
     install -m 0700 "$HERE/bin/ops-secrets" "$LIB/bin/ops-secrets"
     install -m 0755 "$HERE/bin/daily-report" "$LIB/bin/daily-report"

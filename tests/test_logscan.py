@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+# LOGSCAN_BIN: run the suite against another implementation (the Go binary)
+BIN = os.environ.get("LOGSCAN_BIN") or str(REPO / "bin" / "ops-logscan")
 NOW = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime())
 
 
@@ -22,7 +24,7 @@ def run_scan(tmp_path, lines, extra=""):
     conf.write_text(f'OPS_NGINX_ACCESS_GLOBS="{logs}/access.log"\nOPS_REPORTS={tmp_path}/reports\n'
                     f'OPS_LOGSCAN_STATE={tmp_path}/state\nOPS_LOGSCAN_BRUTE=5\n' + extra)
     env = dict(os.environ, OPS_CONF=str(conf)); env.pop("SUDO_USER", None)
-    r = subprocess.run([str(REPO / "bin" / "ops-logscan")], env=env, capture_output=True, text=True)
+    r = subprocess.run([BIN], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     out = tmp_path / "reports" / "logscan"
     return env, json.loads((out / "incidents.json").read_text())["incidents"], \
@@ -60,11 +62,11 @@ def test_paths_are_normalized_and_scanners_kept_apart(tmp_path):
 def test_resolve_only_known_pseudonyms(tmp_path):
     env, inc, *_ = run_scan(tmp_path, [line("203.0.113.7", "GET", "/.git/config", 200)])
     c = inc[0]["client"]
-    r = subprocess.run([str(REPO / "bin" / "ops-logscan"), "--resolve", c], env=env, capture_output=True, text=True)
+    r = subprocess.run([BIN, "--resolve", c], env=env, capture_output=True, text=True)
     assert r.stdout.strip() == "203.0.113.7"
-    r = subprocess.run([str(REPO / "bin" / "ops-logscan"), "--resolve", "c-0000000000"], env=env, capture_output=True, text=True)
+    r = subprocess.run([BIN, "--resolve", "c-0000000000"], env=env, capture_output=True, text=True)
     assert r.returncode == 3
-    r = subprocess.run([str(REPO / "bin" / "ops-logscan"), "--resolve", "../../etc"], env=env, capture_output=True, text=True)
+    r = subprocess.run([BIN, "--resolve", "../../etc"], env=env, capture_output=True, text=True)
     assert r.returncode == 2
     assert oct((tmp_path / "state" / "pseudonyms.json").stat().st_mode)[-3:] == "600"
 
@@ -74,7 +76,7 @@ def test_symlinked_log_is_not_read(tmp_path):
     logs = tmp_path / "l2"; logs.mkdir(); (logs / "access.log").symlink_to(secret)
     conf = tmp_path / "c2"; conf.write_text(f'OPS_NGINX_ACCESS_GLOBS="{logs}/access.log"\nOPS_REPORTS={tmp_path}/r2\nOPS_LOGSCAN_STATE={tmp_path}/s2\n')
     env = dict(os.environ, OPS_CONF=str(conf)); env.pop("SUDO_USER", None)
-    subprocess.run([str(REPO / "bin" / "ops-logscan")], env=env, check=True)
+    subprocess.run([BIN], env=env, check=True)
     assert json.loads((tmp_path / "r2" / "logscan" / "incidents.json").read_text())["incidents"] == []
 
 
@@ -86,7 +88,7 @@ def test_curl_is_not_a_scanner_and_offsets_are_honoured(tmp_path):
 
 
 def resolve(env, flag, p):
-    return subprocess.run([str(REPO / "bin" / "ops-logscan"), flag, p], env=env, capture_output=True, text=True)
+    return subprocess.run([BIN, flag, p], env=env, capture_output=True, text=True)
 
 
 def test_ban_refuses_untrusted_logs_and_non_public_addresses(tmp_path):
@@ -132,7 +134,7 @@ def test_a_forged_incident_in_an_untrusted_log_cannot_ban_an_address_seen_elsewh
     conf.write_text(f'OPS_NGINX_ACCESS_GLOBS="{trusted}/access.log {untrusted}/access.log"\n'
                     f'OPS_REPORTS={tmp_path}/reports\nOPS_LOGSCAN_STATE={tmp_path}/state\nOPS_LOGSCAN_TRUSTED_OWNERS="root"\n')
     env = dict(os.environ, OPS_CONF=str(conf)); env.pop("SUDO_USER", None)
-    subprocess.run([str(REPO / "bin" / "ops-logscan")], env=env, check=True)
+    subprocess.run([BIN], env=env, check=True)
     inc = json.loads((tmp_path / "reports" / "logscan" / "incidents.json").read_text())["incidents"]
     c = next(i["client"] for i in inc if i["kind"] == "sensitive-path-200")
     r = resolve(env, "--resolve-for-ban", c)
