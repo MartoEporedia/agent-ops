@@ -140,7 +140,7 @@ def test_a_forged_incident_in_an_untrusted_log_cannot_ban_an_address_seen_elsewh
 
 
 def test_spa_fallback_is_not_a_leak(tmp_path):
-    lines = [line("8.8.4.4", "GET", "/", 200, size=1500), line("8.8.8.8", "GET", "/.env", 200, size=1500),
+    lines = [line("8.8.4.4", "GET", "/", 200, size=1500)] * 3 + [line("8.8.8.8", "GET", "/.env", 200, size=1500),
              line("8.8.8.8", "GET", "/backup/.env", 200, size=84)]
     _, inc, *_ = run_scan(tmp_path, lines)
     kinds = [i["kind"] for i in inc]
@@ -153,3 +153,19 @@ def test_wordpress_login_posts_are_a_login_flood_not_a_leak(tmp_path):
     _, inc, *_ = run_scan(tmp_path, lines)
     kinds = {i["kind"] for i in inc}
     assert "sensitive-path-200" not in kinds and "login-flood" in kinds
+
+
+def test_untrusted_or_rare_baseline_cannot_hide_a_leak(tmp_path):
+    lines = [line("8.8.4.4", "GET", "/?x=1", 200, size=84)] * 5 + [line("8.8.4.4", "GET", "/", 200, size=84),
+             line("8.8.8.8", "GET", "/.env", 200, size=84)]
+    _, inc, *_ = run_scan(tmp_path, lines)           # "/" seen once only: no baseline
+    assert any(i["kind"] == "sensitive-path-200" for i in inc)
+    _, inc, *_ = run_scan(tmp_path / "u", [line("8.8.4.4", "GET", "/", 200, size=84)] * 5 +
+                          [line("8.8.8.8", "GET", "/.env", 200, size=84)], extra='OPS_LOGSCAN_TRUSTED_OWNERS="nobody"\n') \
+        if (tmp_path / "u").mkdir() is None else None
+    assert any(i["kind"] == "sensitive-path-200" for i in inc)   # untrusted log: no baseline
+
+
+def test_login_lookalike_paths_are_still_checked(tmp_path):
+    _, inc, *_ = run_scan(tmp_path, [line("8.8.8.8", "POST", "/wp-login.php/../.env", 200, size=84)])
+    assert any(i["kind"] in ("sensitive-path-200", "attack:traversal") for i in inc)

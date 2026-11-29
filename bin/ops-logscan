@@ -84,7 +84,7 @@ SCANNER_UA = re.compile(r"(zgrab|masscan|nmap|nikto|sqlmap|nuclei|httpx|gobuster
                         + "".join("|" + re.escape(x) for x in C.get("OPS_LOGSCAN_SCANNER_UA", "").split()) + ")", re.I)
 LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "[^"]*" "([^"]*)")?')
 # login endpoints: a 200 there is a login attempt (WordPress answers 200 to failed logins), not a leak
-LOGIN = re.compile(r"/(wp-login\.php|xmlrpc\.php)$", re.I)
+LOGIN = re.compile(r"(/[A-Za-z0-9_-]{1,40})?/(wp-login|xmlrpc)\.php", re.I)   # whole path, optional WP base dir
 WP_LOGIN_FLOOD = int(C.get("OPS_LOGSCAN_WP_LOGIN", "50"))
 
 
@@ -245,9 +245,10 @@ def analyse(now=None):
                 scanner = bool(ua and SCANNER_UA.search(ua))
                 if attack:
                     add(f"attack:{attack}", "high" if st < 400 else "medium", site, c, f"{method} {npath} -> {st}", t, trusted)
-                if method == "GET" and npath == "/" and st == 200 and size != "-":
+                # baseline of the catch-all page: only trusted logs, only the exact path "/"
+                if trusted and method == "GET" and path == "/" and st == 200 and size != "-":
                     home_size[site][size] += 1
-                if LOGIN.search(path.split("?", 1)[0]) and method == "POST":
+                if method == "POST" and not sensitive and LOGIN.fullmatch(path.split("?", 1)[0]):
                     lg = logins[site]; lg[0] += 1; lg[1].add(c); lg[2] = lg[2] or trusted
                     scanners[(site, npath)] += 1
                 elif sensitive:
@@ -265,8 +266,9 @@ def analyse(now=None):
     # a sensitive path answered 200 with the same size as the home page is an SPA/catch-all
     # fallback (the app, not the file): reported once per site as info, not as a leak
     fallback = Counter()
+    dominant = {site: sz for site, cnt in home_size.items() for sz, n in [cnt.most_common(1)[0]] if n >= 3}
     for site, c, method, npath, size, t, tr in sensitive_hits:
-        if size != "-" and home_size[site] and size in home_size[site]:
+        if size != "-" and dominant.get(site) == size:
             fallback[site] += 1
         else:
             add("sensitive-path-200", "critical", site, c, f"{method} {npath}", t, tr)
