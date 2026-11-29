@@ -1,0 +1,68 @@
+#!/usr/bin/env bats
+# ops-scan with stub docker/trivy/curl: coverage, retry, carry-forward of findings.
+
+setup() {
+  REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"; T="$BATS_TEST_TMPDIR"
+  mkdir -p "$T/bin" "$T/reports" "$T/lib/scan"
+  cat > "$T/bin/docker" <<'STUB'
+#!/bin/bash
+case "$1" in
+  ps) printf 'c1\nc2\n' ;;
+  inspect) for c in "${@:4}"; do case $c in
+      c1) echo "sha256:aaa good/app:1@sha256:aaa" ;;
+      c2) echo "sha256:bbb big/image:2" ;; esac; done ;;
+  version) echo 29.0 ;;
+esac
+STUB
+  cat > "$T/bin/trivy" <<'STUB'
+#!/bin/bash
+echo "trivy $*" >> "$STUB_LOG"
+case "$*" in
+  *rootfs*) out=$(sed -n 's/.*--output \([^ ]*\).*/\1/p' <<<"$*"); echo '{"Results":[]}' > "$out" ;;
+  *sha256:aaa*) echo '{"Results":[{"Target":"app","Vulnerabilities":[{"VulnerabilityID":"CVE-NEW","PkgName":"lib","InstalledVersion":"1","FixedVersion":"2","Severity":"HIGH"}]}]}' ;;
+  *sha256:bbb*) echo "2026-01-01T00:00:00Z FATAL image scan error: context deadline exceeded" >&2; exit 1 ;;
+  version*) echo '{}' ;;
+esac
+STUB
+  printf '#!/bin/bash\nexit 22\n' > "$T/bin/curl"
+  chmod +x "$T/bin/"*
+  export STUB_LOG="$T/stub.log" PATH="$T/bin:$PATH" OPS_CONF="$T/ops.conf" OPS_LIB="$T/lib"
+  echo "OPS_REPORTS=$T/reports" > "$OPS_CONF"
+}
+
+@test "images are scanned by ID, labelled by configured name without the digest" {
+  run bash "$REPO/bin/ops-scan"
+  grep -q "trivy image .* sha256:aaa" "$STUB_LOG"
+  grep -q '"where":"image:good/app:1"' "$T/reports/cve.jsonl"
+}
+
+@test "a failing image is retried with a longer timeout and reported in coverage" {
+  run bash "$REPO/bin/ops-scan"
+  [ "$(grep -c 'sha256:bbb' "$STUB_LOG")" -eq 2 ]
+  grep -q -- "--timeout 30m" "$STUB_LOG"
+  grep -qP '^ERROR\tbig/image:2\t.*deadline exceeded' "$T/reports/coverage.txt"
+  grep -qP '^ok\tgood/app:1' "$T/reports/coverage.txt"
+  grep -q "== big/image:2" "$T/reports/scan-errors.txt"
+}
+
+@test "findings of an image that failed are carried over from the previous scan" {
+  echo '{"where":"image:big/image:2","id":"CVE-OLD","pkg":"brotli","installed":"1","fixed":"2","severity":"CRITICAL","title":""}' > "$T/reports/cve.jsonl"
+  run bash "$REPO/bin/ops-scan"
+  grep -q CVE-OLD "$T/reports/cve.jsonl"
+  grep -q CVE-NEW "$T/reports/cve.jsonl"
+}
+
+@test "the KEV list survives a failed download" {
+  echo CVE-1 > "$T/reports/kev.txt"
+  run bash "$REPO/bin/ops-scan"
+  grep -qx CVE-1 "$T/reports/kev.txt"
+}
+
+@test "module scan hooks run only for enabled modules" {
+  printf 'echo hook-ran >> "$OUT/inventory.txt"\n' > "$T/lib/scan/demo.sh"
+  run bash "$REPO/bin/ops-scan"
+  ! grep -q hook-ran "$T/reports/inventory.txt"
+  echo 'OPS_MODULES="docker demo"' >> "$OPS_CONF"
+  run bash "$REPO/bin/ops-scan"
+  grep -q hook-ran "$T/reports/inventory.txt"
+}

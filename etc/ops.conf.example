@@ -1,0 +1,32 @@
+# /etc/ops/ops.conf — sourced by ops (bash), root-owned 0644. Every value has a default in bin/ops.
+
+# Unprivileged user the agent runs as. Its only sudo rule: /usr/local/sbin/ops
+OPS_AGENT_USER=ops-agent
+# ask       change commands are allowed, the harness must ask the human first
+# read-only change commands are refused for OPS_AGENT_USER (use it with harnesses
+#           that cannot enforce "ask", see README)
+OPS_AGENT_PROFILE=ask
+
+# Modules to load from /usr/local/lib/agent-ops/modules (order matters: cloudpanel after nginx-logs)
+OPS_MODULES="docker system security secrets nginx-logs"
+
+# systemd units the agent may inspect and restart (regex). Never docker, ssh, containerd.
+OPS_UNITS='^(nginx|php[0-9.]+-fpm|redis|cron|fail2ban|unattended-upgrades)(\.service|\.timer)?$'
+
+# Compose projects whose compose file uses an image variable with a :latest or build
+# fallback: stack-up sets VAR to the image the container runs now.  project=VAR:container
+OPS_IMAGE_PINS="myapp=MYAPP_IMAGE:myapp-api-1"
+
+# Images built by your own CI: `ops upstream` points to the repository instead of a registry
+OPS_OWN_REGISTRY="ghcr.io/your-org/"
+
+# GitHub owner whose PR URLs the fetch gate accepts (ops-report-fetch notify-pr)
+OPS_GITHUB_OWNER=your-org
+
+# Container whose access log feeds `ops routes` (module http-routes)
+OPS_ROUTES_CONTAINER=""
+
+# Space-separated globs
+OPS_CERT_GLOBS="/etc/letsencrypt/live/*/cert.pem"
+OPS_NGINX_ERROR_GLOBS="/var/log/nginx/error.log"
+OPS_NGINX_ACCESS_GLOBS="/var/log/nginx/access.log"

@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""/usr/local/sbin/ops-watch — deterministic checks every 15 minutes (root, systemd timer).
+
+No LLM here: these checks must work even when the agent is down or out of quota.
+Alerts go to the operator through ops-notify, once when a problem appears and once
+when it clears (state in /var/lib/ops/watch). The agent reads the same signals with
+`ops status|ports|users|auth|web|integrity` and digs into them.
+
+  ops-watch              run all checks, send alerts
+  ops-watch --integrity  print integrity changes since the baseline (for `ops integrity`)
+  ops-watch --accept     accept the current state as the new baseline (after a planned change)
+
+Settings come from /etc/ops/ops.conf (OPS_WATCH_*, OPS_CERT_GLOBS, OPS_NGINX_ACCESS_GLOBS,
+OPS_DAILY_*); see etc/ops.conf.example.
+"""
+import glob
+import hashlib
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import time
+from collections import Counter
+
+
+def load_conf(path):
+    """KEY=value / KEY="value" lines of ops.conf (a bash file: only plain assignments are read)."""
+    conf = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                m = re.match(r'^\s*([A-Z_][A-Z0-9_]*)(\+?)=(.*)$', line)
+                if not m:
+                    continue
+                try:
+                    val = " ".join(shlex.split(m.group(3), comments=True))
+                except ValueError:
+                    continue
+                conf[m.group(1)] = (conf.get(m.group(1), "") + " " + val).strip() if m.group(2) else val
+    except OSError:
+        pass
+    return conf
+
+
+CONF_PATH = os.environ.get("OPS_CONF", "/etc/ops/ops.conf") if "SUDO_USER" not in os.environ else "/etc/ops/ops.conf"
+C = load_conf(CONF_PATH)
+MODULES = C.get("OPS_MODULES", "docker system security").split()
+
+
+def num(key, default):
+    try:
+        return int(C.get(key, default))
+    except ValueError:
+        return default
+
+
+STATE_DIR = C.get("OPS_WATCH_STATE", "/var/lib/ops/watch")
+STATE = f"{STATE_DIR}/state.json"
+INTEGRITY_LOG = f"{STATE_DIR}/integrity.log"
+KNOWN_KEYS = C.get("OPS_KNOWN_SSH_KEYS", "/etc/ops/known-ssh-keys")   # one SHA256:... per line
+NOTIFY = C.get("OPS_NOTIFY", "/usr/local/sbin/ops-notify")
+
+DISK_PCT = num("OPS_WATCH_DISK_PCT", 85)
+MEM_AVAIL_MB = num("OPS_WATCH_MEM_MB", 400)
+SITE_5XX = num("OPS_WATCH_5XX", 20)          # 5xx per site in the window
+IP_FLOOD = num("OPS_WATCH_FLOOD", 3000)      # requests from one client in the window
+WINDOW_MIN = 15
+CERT_DAYS = num("OPS_WATCH_CERT_DAYS", 21)
+CERT_HINT = C.get("OPS_WATCH_CERT_HINT", "the automatic renewal did not run")
+
+CERT_GLOBS = C.get("OPS_CERT_GLOBS", "/etc/letsencrypt/live/*/cert.pem").split()
+ACCESS_GLOBS = C.get("OPS_NGINX_ACCESS_GLOBS", "/var/log/nginx/access.log").split()
+if "cloudpanel" in MODULES:   # same paths the cloudpanel module adds to ops
+    CERT_GLOBS.append("/etc/nginx/ssl-certificates/*.crt")
+    ACCESS_GLOBS.append("/home/*/logs/nginx/access.log")
+    CERT_HINT = "clpctl lets-encrypt:install:certificate --domainName={name}"
+
+DAILY_DIR = C.get("OPS_DAILY_DIR", "")            # e.g. /home/ops-agent/work/daily ("" = check off)
+DAILY_LATE = C.get("OPS_DAILY_LATE_UTC", "09:30")  # the daily report must exist by then
+
+INTEGRITY_GLOBS = [
+    "/etc/passwd", "/etc/group", "/etc/shadow", "/etc/sudoers", "/etc/sudoers.d/*",
+    "/root/.ssh/authorized_keys", "/home/*/.ssh/authorized_keys",
+    "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/*",
+    "/etc/crontab", "/etc/cron.d/*", "/var/spool/cron/crontabs/*",
+    "/etc/systemd/system/*.service", "/etc/systemd/system/*.timer",
+    "/usr/local/sbin/*", "/usr/local/bin/*", "/usr/local/lib/agent-ops/**",
+    "/etc/ops/ops.conf", "/etc/ops/accepted-risks.tsv",
+    "/etc/claude-code/managed-settings.json", "/etc/codex/requirements.toml", "/etc/opencode/*",
+    "/etc/nginx/nginx.conf", "/etc/nginx/sites-enabled/*",
+    "/etc/ufw/user.rules", "/etc/ufw/user6.rules", "/etc/ld.so.preload",
+] + C.get("OPS_WATCH_INTEGRITY_EXTRA", "").split()
+
+
+def sh(cmd):
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(st):
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=1, sort_keys=True)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, STATE)
+
+
+def notify(text):
+    subprocess.run([NOTIFY], input=text, text=True, timeout=30)
+
+
+def hashes():
+    out = {}
+    for g in INTEGRITY_GLOBS:
+        for p in sorted(glob.glob(g, recursive=True)):
+            if os.path.isfile(p):
+                try:
+                    with open(p, "rb") as f:
+                        out[p] = hashlib.sha256(f.read()).hexdigest()
+                except OSError:
+                    pass
+    return out
+
+
+def integrity_diff(base, now):
+    added = sorted(set(now) - set(base))
+    removed = sorted(set(base) - set(now))
+    changed = sorted(p for p in now if p in base and now[p] != base[p])
+    return added, removed, changed
+
+
+# ---------- checks: each returns {key: message} of problems active NOW ----------
+
+def check_containers():
+    probs = {}
+    for line in sh("docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Status}}'").splitlines():
+        name, state, status = (line.split("\t") + ["", ""])[:3]
+        if state == "running" and "unhealthy" not in status:
+            continue
+        if state in ("created",) or name.endswith("-init") or "Exited (0)" in status:
+            continue  # one-shot/init containers
+        probs[f"container:{name}"] = f"container {name}: {status}"
+    return probs
+
+
+def check_units():
+    return {f"unit:{u}": f"failed systemd unit: {u}"
+            for u in sh("systemctl --failed --no-legend --plain | awk '{print $1}'").split()}
+
+
+def check_resources():
+    probs = {}
+    for line in sh("df -P / /var/lib/docker 2>/dev/null | tail -n +2").splitlines():
+        f = line.split()
+        pct = int(f[4].rstrip("%"))
+        if pct >= DISK_PCT:
+            probs[f"disk:{f[5]}"] = f"disk {f[5]} at {pct}%"
+    m = re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read())
+    if m and int(m.group(1)) // 1024 < MEM_AVAIL_MB:
+        probs["mem"] = f"available memory {int(m.group(1)) // 1024} MB"
+    return probs
+
+
+def public_ports():
+    ports = set()
+    for line in sh("ss -tulnpH").splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        addr = f[4]
+        if addr.startswith(("127.", "[::1]", "::1")) or "%lo" in addr:
+            continue
+        proc = re.search(r'\(\("([^"]+)"', line)
+        ports.add(f"{f[0]} {addr} {proc.group(1) if proc else '?'}")
+    return sorted(ports)
+
+
+def ssh_logins(since_ts):
+    """Successful SSH logins with a key not in KNOWN_KEYS, or with a password."""
+    known = set()
+    if os.path.exists(KNOWN_KEYS):
+        known = {l.strip() for l in open(KNOWN_KEYS) if l.strip() and not l.startswith("#")}
+    out = []
+    for line in sh(f"journalctl -u ssh -u sshd --since @{int(since_ts)} --no-pager -o short-iso").splitlines():
+        if "Accepted " not in line:
+            continue
+        fp = re.search(r"(SHA256:\S+)", line)
+        if "Accepted password" in line or "keyboard-interactive" in line or not fp or fp.group(1) not in known:
+            out.append(re.sub(r" port \d+", "", line)[-220:])
+    return out
+
+
+def site_of(path):
+    m = re.match(r"^/home/([^/]+)/", path)
+    return m.group(1) if m else os.path.basename(os.path.dirname(path)) or "default"
+
+
+def read_tail(path, max_bytes=8 << 20):
+    """Last part of a log, opened once and verified on the descriptor: the opened
+    file must be the path itself (no symlink race), and a regular file."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return []
+    try:
+        if os.readlink(f"/proc/self/fd/{fd}") != path or not stat.S_ISREG(os.fstat(fd).st_mode):
+            return []
+        size = os.fstat(fd).st_size
+        os.lseek(fd, max(0, size - max_bytes), os.SEEK_SET)
+        chunks = []
+        while True:
+            b = os.read(fd, 1 << 20)
+            if not b:
+                break
+            chunks.append(b)
+        return b"".join(chunks).decode(errors="replace").splitlines()[1:] if size > max_bytes \
+            else b"".join(chunks).decode(errors="replace").splitlines()
+    finally:
+        os.close(fd)
+
+
+def web_window():
+    """5xx per site and request floods per client over the last WINDOW_MIN minutes."""
+    cut = time.time() - WINDOW_MIN * 60
+    rx = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "[^"]*" (\d{3})')
+    s5, ips = Counter(), Counter()
+    for g in ACCESS_GLOBS:
+        for f in glob.glob(g):
+            # read as root: no symlinks anywhere in the path (see globs() in ops)
+            if os.path.realpath(f) != f or not os.path.isfile(f) or os.path.getmtime(f) < cut:
+                continue
+            site = site_of(f)
+            lines = read_tail(f)
+            for l in reversed(lines):
+                m = rx.match(l)
+                if not m:
+                    continue
+                try:
+                    t = time.mktime(time.strptime(m.group(2).split()[0], "%d/%b/%Y:%H:%M:%S"))
+                except ValueError:
+                    continue
+                if t < cut:
+                    break
+                ips[m.group(1)] += 1
+                if m.group(3).startswith("5"):
+                    s5[site] += 1
+    probs = {f"5xx:{s}": f"{n} 5xx responses on {s} in the last {WINDOW_MIN} min"
+             for s, n in s5.items() if n >= SITE_5XX}
+    for ip, n in ips.items():
+        if n >= IP_FLOOD:
+            probs[f"flood:{ip}"] = f"{n} requests from {ip} in {WINDOW_MIN} min (scanner or DoS?)"
+    return probs
+
+
+def check_certs():
+    """Certificates that expire within CERT_DAYS."""
+    probs = {}
+    for g in CERT_GLOBS:
+        for crt in glob.glob(g):
+            if os.path.realpath(crt) != crt:
+                continue
+            r = subprocess.run(["openssl", "x509", "-enddate", "-noout", "-in", crt],
+                               capture_output=True, text=True)
+            m = re.search(r"notAfter=(.+)", r.stdout)
+            if not m:
+                continue
+            try:
+                end = time.mktime(time.strptime(m.group(1).strip(), "%b %d %H:%M:%S %Y %Z"))
+            except ValueError:
+                continue
+            days = int((end - time.time()) // 86400)
+            if days < CERT_DAYS:
+                name = os.path.basename(crt)[:-4] if crt.endswith(".crt") else os.path.basename(os.path.dirname(crt))
+                probs[f"cert:{name}"] = f"certificate {name} expires in {days} days: " + CERT_HINT.format(name=name)
+    return probs
+
+
+def check_daily_report():
+    """Today's daily report must exist by OPS_DAILY_LATE_UTC (a workstation picks it up from there)."""
+    if not DAILY_DIR:
+        return {}
+    now = time.gmtime()
+    hh, mm = (int(x) for x in DAILY_LATE.split(":"))
+    if (now.tm_hour, now.tm_min) < (hh, mm):
+        return {}
+    day = time.strftime("%Y-%m-%d", now)
+    if os.path.exists(f"{DAILY_DIR}/{day}.summary.txt"):
+        return {}
+    return {f"daily:{day}": f"today's daily report ({day}) is missing: "
+                            "check ops-daily-report.service (journalctl -u ops-daily-report)"}
+
+
+def main():
+    st = load()
+    now_h = hashes()
+
+    if "--accept" in sys.argv:
+        st["integrity"] = now_h
+        st["ports"] = public_ports()
+        save(st)
+        print(f"baseline updated: {len(now_h)} files, {len(st['ports'])} public ports")
+        return
+    if "--integrity" in sys.argv:
+        a, r, c = integrity_diff(st.get("integrity", {}), now_h)
+        print("files changed since the baseline (ops-watch --accept updates it):")
+        for tag, lst in (("NEW", a), ("REMOVED", r), ("CHANGED", c)):
+            for p in lst:
+                print(f"  {tag:8} {p}")
+        if not (a or r or c):
+            print("  none")
+        print("\nlast alerts:")
+        print(sh(f"tail -30 {INTEGRITY_LOG} 2>/dev/null") or "  none")
+        return
+
+    first_run = "integrity" not in st
+    alerts = []
+
+    # 1. state-like problems: alert on appear / clear
+    checks = [check_units, check_resources, check_certs, check_daily_report]
+    if "docker" in MODULES:
+        checks.insert(0, check_containers)
+    if "nginx-logs" in MODULES:
+        checks.append(web_window)
+    active = {}
+    for fn in checks:
+        try:
+            active.update(fn())
+        except Exception as e:  # a broken check must not silence the others
+            active[f"check:{fn.__name__}"] = f"check {fn.__name__} failed: {e}"
+    prev = st.get("active", {})
+    for k, msg in active.items():
+        if k not in prev:
+            alerts.append("WARNING: " + msg)
+    for k, msg in prev.items():
+        if k not in active and not k.startswith(("flood:", "daily:")):
+            alerts.append("resolved: " + msg)
+    st["active"] = active
+
+    # 2. integrity: alert once per change, then the change becomes the baseline
+    if not first_run:
+        a, r, c = integrity_diff(st["integrity"], now_h)
+        if a or r or c:
+            lines = [f"+ {p}" for p in a] + [f"- {p}" for p in r] + [f"~ {p}" for p in c]
+            alerts.append("system files changed:\n" + "\n".join(lines[:30]))
+            with open(INTEGRITY_LOG, "a") as f:
+                f.write(f"{time.strftime('%FT%TZ', time.gmtime())} " + " ".join(lines) + "\n")
+    st["integrity"] = now_h
+
+    # 3. public ports
+    ports = public_ports()
+    if not first_run:
+        new = sorted(set(ports) - set(st.get("ports", [])))
+        gone = sorted(set(st.get("ports", [])) - set(ports))
+        if new:
+            alerts.append("new public listening ports:\n" + "\n".join(new))
+        if gone:
+            alerts.append("public ports closed:\n" + "\n".join(gone))
+    st["ports"] = ports
+
+    # 4. SSH logins with unknown keys
+    since = st.get("last_run", time.time() - WINDOW_MIN * 60)
+    logins = ssh_logins(since)
+    if logins:
+        alerts.append("SSH login with an unknown key or a password:\n" + "\n".join(logins[:10]))
+    st["last_run"] = time.time()
+
+    save(st)
+    if first_run:
+        notify(f"ops-watch active: {len(now_h)} files watched, {len(ports)} public ports, "
+               f"{len(active)} problems already present" +
+               ("".join("\n- " + m for m in active.values()) if active else ""))
+    elif alerts:
+        notify("\n\n".join(alerts))
+
+
+if __name__ == "__main__":
+    main()

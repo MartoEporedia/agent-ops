@@ -1,0 +1,3 @@
+external-sources=true
+# module variables are defined in bin/ops and used by sourced modules
+disable=SC2034
