@@ -86,6 +86,11 @@ LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|
 # login endpoints: a 200 there is a login attempt (WordPress answers 200 to failed logins), not a leak
 LOGIN = re.compile(r"(/[A-Za-z0-9_-]{1,40})?/(wp-login|xmlrpc)\.php", re.I)   # whole path, optional WP base dir
 WP_LOGIN_FLOOD = int(C.get("OPS_LOGSCAN_WP_LOGIN", "50"))
+# Sites the operator declares as catch-all apps (an SPA answers any path with its index):
+# there the baseline may come from any log and the size may differ by a few bytes
+# (nonces), because the operator, not the log, vouches for the fallback.
+SPA_SITES = set(C.get("OPS_LOGSCAN_SPA_SITES", "").split())
+SPA_TOLERANCE = int(C.get("OPS_LOGSCAN_SPA_TOLERANCE", "64"))
 
 
 # ---------------- pseudonyms ----------------
@@ -246,7 +251,7 @@ def analyse(now=None):
                 if attack:
                     add(f"attack:{attack}", "high" if st < 400 else "medium", site, c, f"{method} {npath} -> {st}", t, trusted)
                 # baseline of the catch-all page: only trusted logs, only the exact path "/"
-                if trusted and method == "GET" and path == "/" and st == 200 and size != "-":
+                if (trusted or site in SPA_SITES) and method == "GET" and path == "/" and st == 200 and size != "-":
                     home_size[site][size] += 1
                 if method == "POST" and not sensitive and LOGIN.fullmatch(path.split("?", 1)[0]):
                     lg = logins[site]; lg[0] += 1; lg[1].add(c); lg[2] = lg[2] or trusted
@@ -268,7 +273,9 @@ def analyse(now=None):
     fallback = Counter()
     dominant = {site: sz for site, cnt in home_size.items() for sz, n in [cnt.most_common(1)[0]] if n >= 3}
     for site, c, method, npath, size, t, tr in sensitive_hits:
-        if size != "-" and dominant.get(site) == size:
+        spa = site in SPA_SITES and site in dominant and size != "-" \
+            and abs(int(size) - int(dominant[site])) <= SPA_TOLERANCE
+        if spa or (size != "-" and dominant.get(site) == size):
             fallback[site] += 1
         else:
             add("sensitive-path-200", "critical", site, c, f"{method} {npath}", t, tr)
