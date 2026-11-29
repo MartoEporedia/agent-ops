@@ -1,5 +1,10 @@
 # /etc/ops/ops.conf — sourced by ops (bash), root-owned 0644. Every value has a default in bin/ops.
 
+# Go binaries from this GitHub release (checked against SHA256SUMS and, with gh, the
+# build provenance). Empty: use build/ if present, else the shell versions.
+# OPS_RELEASE=v0.1.0
+# OPS_IMPL=go            # shell: always install the shell versions
+
 # Unprivileged user the agent runs as. Its only sudo rule: /usr/local/sbin/ops
 OPS_AGENT_USER=ops-agent
 # ask       change commands are allowed, the harness must ask the human first

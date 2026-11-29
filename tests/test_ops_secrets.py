@@ -35,8 +35,13 @@ def env(request, tmp_path):
     return {"env": e, "file": envfile, "log": tmp_path / "log", "store": store, "secret": secret, "name": name}
 
 
+# SECRETS_BIN: run the suite against another implementation (the Go binary)
+BIN = os.environ.get("SECRETS_BIN") or str(REPO / "bin" / "ops-secrets")
+python_only = pytest.mark.skipif(bool(os.environ.get("SECRETS_BIN")), reason="tests the Python module directly")
+
+
 def ops(ctx, *args, stdin=None):
-    return subprocess.run([str(REPO / "bin" / "ops-secrets"), *args], input=stdin, capture_output=True,
+    return subprocess.run([BIN, *args], input=stdin, capture_output=True,
                           text=True, env=ctx["env"])
 
 
@@ -111,6 +116,7 @@ def test_refuses_to_write_through_a_symlink(env, tmp_path):
     assert target.read_text() == "keep"
 
 
+@python_only
 def test_azure_names_are_mapped(tmp_path):
     import sys
     sys.path.insert(0, str(REPO / "lib" / "secrets"))
@@ -119,6 +125,7 @@ def test_azure_names_are_mapped(tmp_path):
     assert b.secret_name("my_app") == "my-app-env"
 
 
+@python_only
 def test_missing_settings_are_reported(tmp_path):
     import sys
     sys.path.insert(0, str(REPO / "lib" / "secrets"))

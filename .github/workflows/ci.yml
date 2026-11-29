@@ -27,6 +27,8 @@ jobs:
         run: make test-bin && OPS_BIN=$PWD/build/ops-test bats tests/ops.bats tests/auto.bats
       - name: pytest (Go implementation of ops-logscan)
         run: sudo -E env LOGSCAN_BIN=$PWD/build/ops-logscan-test python3 -m pytest -q -p no:cacheprovider tests/test_logscan.py
+      - name: pytest (Go implementation of ops-secrets)
+        run: sudo -E env SECRETS_BIN=$PWD/build/ops-secrets-test python3 -m pytest -q -p no:cacheprovider tests/test_ops_secrets.py
       - name: pytest
         # ops-secrets writes env files with chown: run as root, like on a server
         run: sudo -E python3 -m pytest -q -p no:cacheprovider tests/
