@@ -85,7 +85,13 @@ case "${1:-}" in
       install -m 0700 "$HERE/bin/ops-logscan" /usr/local/sbin/ops-logscan
     fi
     install -m 0755 "$HERE/bin/ops-report-fetch" /usr/local/bin/ops-report-fetch
-    install -m 0700 "$HERE/bin/ops-secrets" "$LIB/bin/ops-secrets"
+    if [[ -x "$HERE/build/ops-secrets-linux-$arch" && $(conf OPS_IMPL go) == go ]]; then
+      (cd "$HERE/build" && grep " ops-secrets-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
+        || { echo "checksum of build/ops-secrets-linux-$arch does not match SHA256SUMS" >&2; exit 1; }
+      install -m 0700 "$HERE/build/ops-secrets-linux-$arch" "$LIB/bin/ops-secrets"
+    else
+      install -m 0700 "$HERE/bin/ops-secrets" "$LIB/bin/ops-secrets"
+    fi
     install -m 0755 "$HERE/bin/daily-report" "$LIB/bin/daily-report"
     install -m 0644 "$HERE"/lib/modules/*.sh "$LIB/modules/"
     install -m 0644 "$HERE"/lib/scan/*.sh "$LIB/scan/"
