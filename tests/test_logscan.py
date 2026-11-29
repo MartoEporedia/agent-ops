@@ -117,3 +117,23 @@ def test_methods_and_path_segments_are_constrained(tmp_path):
     _, _, paths, scanners, _ = run_scan(tmp_path, lines)
     assert "PROPFIND" not in paths and "OTHER" in paths
     assert "IGNORE" not in paths + scanners
+    _, _, paths, _, _ = run_scan(tmp_path / "x", [line("8.8.4.4", "GET", "/a%20b/c+d/ok", 404)]) if (tmp_path / "x").mkdir() is None else (0,) * 5
+    assert "%20" not in paths and "c+d" not in paths and "/ok" in paths
+
+
+def test_a_forged_incident_in_an_untrusted_log_cannot_ban_an_address_seen_elsewhere(tmp_path):
+    """The address appears harmlessly in a trusted log, and as an attack in an untrusted one."""
+    trusted = tmp_path / "trusted"; trusted.mkdir()
+    (trusted / "access.log").write_text(line("8.8.4.4", "GET", "/", 200) + "\n")
+    untrusted = tmp_path / "untrusted"; untrusted.mkdir()
+    (untrusted / "access.log").write_text(line("8.8.4.4", "GET", "/.env", 200) + "\n")
+    os.chown(untrusted / "access.log", 65534, 65534)   # owned by nobody: not trusted
+    conf = tmp_path / "ops.conf"
+    conf.write_text(f'OPS_NGINX_ACCESS_GLOBS="{trusted}/access.log {untrusted}/access.log"\n'
+                    f'OPS_REPORTS={tmp_path}/reports\nOPS_LOGSCAN_STATE={tmp_path}/state\nOPS_LOGSCAN_TRUSTED_OWNERS="root"\n')
+    env = dict(os.environ, OPS_CONF=str(conf)); env.pop("SUDO_USER", None)
+    subprocess.run([str(REPO / "bin" / "ops-logscan")], env=env, check=True)
+    inc = json.loads((tmp_path / "reports" / "logscan" / "incidents.json").read_text())["incidents"]
+    c = next(i["client"] for i in inc if i["kind"] == "sensitive-path-200")
+    r = resolve(env, "--resolve-for-ban", c)
+    assert r.returncode == 4 and "trusted" in r.stderr
