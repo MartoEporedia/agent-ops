@@ -169,3 +169,17 @@ def test_untrusted_or_rare_baseline_cannot_hide_a_leak(tmp_path):
 def test_login_lookalike_paths_are_still_checked(tmp_path):
     _, inc, *_ = run_scan(tmp_path, [line("8.8.8.8", "POST", "/wp-login.php/../.env", 200, size=84)])
     assert any(i["kind"] in ("sensitive-path-200", "attack:traversal") for i in inc)
+
+
+def test_declared_spa_site_with_varying_size(tmp_path):
+    lines = [line("8.8.4.4", "GET", "/", 200, size=657)] * 3 + [line("8.8.8.8", "GET", "/.env", 200, size=658),
+             line("8.8.8.8", "GET", "/backup.sql", 200, size=90000)]
+    # not declared: an untrusted log gives no baseline, both stay critical
+    _, inc, *_ = run_scan(tmp_path, lines, extra='OPS_LOGSCAN_TRUSTED_OWNERS="nobody"\n')
+    assert sum(i["kind"] == "sensitive-path-200" for i in inc) == 1   # /.env (/backup.sql is not a listed path)
+    t = tmp_path / "spa"; t.mkdir()
+    _, inc, *_ = run_scan(t, lines + [line("8.8.8.8", "GET", "/.git/config", 200, size=20000)],
+                          extra='OPS_LOGSCAN_TRUSTED_OWNERS="nobody"\nOPS_LOGSCAN_SPA_SITES="default"\n')
+    kinds = [i["kind"] for i in inc]
+    assert "sensitive-path-fallback" in kinds
+    assert kinds.count("sensitive-path-200") == 1       # the 20 KB /.git/config is still critical
