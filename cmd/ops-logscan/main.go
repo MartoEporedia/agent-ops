@@ -73,8 +73,10 @@ var (
 		{"xss", regexp.MustCompile(`(?i)(<script|%3cscript|javascript:|onerror=)`)},
 		{"rce", regexp.MustCompile(`(?i)(;|%3b|\|)(\s|%20)*(wget|curl|sh|bash)\b|\$\{jndi:|/bin/sh`)},
 	}
-	lineRe    = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "[^"]*" "([^"]*)")?`)
-	configPHP = regexp.MustCompile(`(?i)(^|/)(wp-config|config)\.php$`)
+	lineRe = regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "[^"]*" "([^"]*)")?`)
+	// the whole raw path (no query): an optional directory, then the config file; no
+	// PATH_INFO, no other .php segment, nothing under phpunit/cgi-bin/uploads
+	configPHP = regexp.MustCompile(`(?i)^(/[A-Za-z0-9_-]{1,40})?/(wp-config|config)\.php$`)
 	loginRe   = regexp.MustCompile(`(?i)^(/[A-Za-z0-9_-]{1,40})?/(wp-login|xmlrpc)\.php$`)
 	sshOK     = regexp.MustCompile(`sshd\[\d+\]: Accepted (\w+) for (\S{1,64}) from (\S+) port \d+(?: ssh2)?(?:: \S+ (SHA256:\S+))?$`)
 	sshBad    = regexp.MustCompile(`sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?\S{0,64}|Invalid user \S{0,64}) from (\S+) port \d+(?: ssh2)?$`)
@@ -398,9 +400,9 @@ func analyse() *analysis {
 	var loginOrder []string
 	homeSize := map[string]map[string]int{}
 	type hit struct {
-		site, c, method, npath, size string
-		t                            float64
-		trusted                      bool
+		site, c, method, npath, size, raw string
+		t                                 float64
+		trusted                           bool
 	}
 	var hits []hit
 
@@ -470,7 +472,7 @@ func analyse() *analysis {
 					a.scanners.add([2]string{site, npath}, 1)
 				case isSens:
 					if st == 200 {
-						hits = append(hits, hit{site, c, method, npath, size, t, trusted})
+						hits = append(hits, hit{site, c, method, npath, size, raw, t, trusted})
 					}
 					a.scanners.add([2]string{site, npath}, 1)
 				case scanner || attack != "":
@@ -510,7 +512,7 @@ func analyse() *analysis {
 		// PHP runs wp-config.php/config.php and prints nothing: a near-empty 200 is not the source
 		// only config files, matched on the exact last segment: exploit paths such as
 		// /vendor/phpunit/.../eval-stdin.php also answer 200 with a small body and stay critical
-		if n, err := strconv.Atoi(h.size); err == nil && n < phpEmpty && configPHP.MatchString(h.npath) {
+		if n, err := strconv.Atoi(h.size); err == nil && n < phpEmpty && configPHP.MatchString(h.raw) {
 			a.add("sensitive-php-executed", "info", h.site, h.c, h.method+" "+h.npath+" (empty body: executed, not leaked)", h.t, h.trusted)
 			continue
 		}
