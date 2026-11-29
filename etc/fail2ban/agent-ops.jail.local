@@ -1,0 +1,9 @@
+# agent-ops: jail for `ops ban` (module logscan). Manual bans only, every port blocked.
+# Installed by install.sh files when the logscan module is enabled and fail2ban is present.
+[agent-ops]
+enabled   = true
+filter    = agent-ops
+backend   = polling
+logpath   = /dev/null
+banaction = __BAN_ACTION__
+bantime   = __BAN_TIME__

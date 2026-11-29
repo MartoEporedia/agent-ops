@@ -43,5 +43,6 @@ OPS_AUTO_ACTIONS=""
 # logscan module: window, thresholds, how long pseudonyms stay resolvable (root-only map)
 # OPS_LOGSCAN_WINDOW=24  OPS_LOGSCAN_BRUTE=30  OPS_LOGSCAN_FLOOD=5000  OPS_LOGSCAN_5XX=50
 # OPS_LOGSCAN_RETENTION_DAYS=14
-# fail2ban jail used by `ops ban` (it must exist; recidive bans for a week by default)
-# OPS_BAN_JAIL=recidive
+# fail2ban jail used by `ops ban`: the installer creates "agent-ops" (manual bans only,
+# every port; use OPS_BAN_ACTION=ufw on ufw hosts if you prefer)
+# OPS_BAN_JAIL=agent-ops  OPS_BAN_ACTION=iptables-allports  OPS_BAN_TIME=1d
