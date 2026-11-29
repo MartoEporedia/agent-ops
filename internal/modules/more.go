@@ -212,7 +212,9 @@ func printTopIndent(o *Ops, counts map[string]int, n int) {
 	for x := range counts {
 		k = append(k, x)
 	}
-	sort.Slice(k, func(i, j int) bool { return counts[k[i]] > counts[k[j]] || (counts[k[i]] == counts[k[j]] && k[i] < k[j]) })
+	sort.Slice(k, func(i, j int) bool {
+		return counts[k[i]] > counts[k[j]] || (counts[k[i]] == counts[k[j]] && k[i] < k[j])
+	})
 	for i := 0; i < len(k) && i < n; i++ {
 		fmt.Fprintf(o.Out, "  %7d %s\n", counts[k[i]], k[i])
 	}
@@ -255,7 +257,9 @@ func HTTPRoutes(o *Ops) {
 		for x := range counts {
 			k = append(k, x)
 		}
-		sort.Slice(k, func(i, j int) bool { return counts[k[i]] > counts[k[j]] || (counts[k[i]] == counts[k[j]] && k[i] < k[j]) })
+		sort.Slice(k, func(i, j int) bool {
+			return counts[k[i]] > counts[k[j]] || (counts[k[i]] == counts[k[j]] && k[i] < k[j])
+		})
 		for i := 0; i < len(k) && i < 200; i++ {
 			fmt.Fprintf(o.Out, "%7d %s\n", counts[k[i]], k[i])
 		}
