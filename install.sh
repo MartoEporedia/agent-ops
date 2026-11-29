@@ -55,9 +55,30 @@ case "${1:-}" in
     install -d -m 0755 "$LIB" "$LIB/bin" "$LIB/modules" "$LIB/scan" "$LIB/secrets" "$LIB/harness"
     install -d -m 0711 /etc/ops
     install -d -m 0700 /var/lib/ops /var/lib/ops/reports /var/lib/ops/watch
-    # ops: the Go binary when present (make build, or a release asset in build/), else the
-    # shell version. OPS_IMPL=shell in ops.conf forces the shell version.
+    # Go binaries: from build/ (make build), else downloaded from the GitHub release of
+    # OPS_RELEASE (e.g. v0.1.0) and checked against its SHA256SUMS, plus the build
+    # provenance when gh is available. Without them the shell versions are installed.
+    # OPS_IMPL=shell in ops.conf forces the shell versions.
     arch=$(uname -m); case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+    rel=$(conf OPS_RELEASE "")
+    if [[ $(conf OPS_IMPL go) == go && -n $rel && ! -x "$HERE/build/ops-linux-$arch" ]]; then
+      [[ "$rel" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "OPS_RELEASE must look like v1.2.3" >&2; exit 1; }
+      url="https://github.com/MartoEporedia/agent-ops/releases/download/$rel"
+      mkdir -p "$HERE/build"
+      for f in SHA256SUMS ops-linux-$arch ops-logscan-linux-$arch ops-watch-linux-$arch ops-secrets-linux-$arch; do
+        curl -fsSL --max-time 120 -o "$HERE/build/$f" "$url/$f" || { echo "download failed: $url/$f" >&2; exit 1; }
+      done
+      (cd "$HERE/build" && grep -E " ops(-logscan|-watch|-secrets)?-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
+        || { echo "release $rel: checksums do not match" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
+      if command -v gh >/dev/null; then
+        for f in "$HERE"/build/*-linux-"$arch"; do
+          gh attestation verify "$f" --repo MartoEporedia/agent-ops >/dev/null \
+            || { echo "release $rel: provenance of $(basename "$f") not verified" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
+        done
+      fi
+      chmod 0755 "$HERE"/build/*-linux-"$arch"
+      echo "release $rel downloaded and verified"
+    fi
     if [[ -x "$HERE/build/ops-linux-$arch" && $(conf OPS_IMPL go) == go ]]; then
       if [[ -s "$HERE/build/SHA256SUMS" ]]; then
         (cd "$HERE/build" && grep " ops-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
