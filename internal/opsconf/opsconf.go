@@ -3,6 +3,7 @@
 // The file looks like a shell file, but it is NOT executed: only plain assignments
 // are read (KEY=value, KEY="value", KEY='value', KEY+=" more"), with # comments.
 // Anything else is ignored. This keeps root from running code out of a config file.
+// Unlike bash, $VAR is never expanded: write values literally.
 package opsconf
 
 import (
@@ -78,10 +79,10 @@ func value(s string) (string, bool) {
 		case ch == '"':
 			j := i + 1
 			for ; j < len(s) && s[j] != '"'; j++ {
-				if s[j] == '\\' && j+1 < len(s) {
+				// like bash: inside double quotes a backslash escapes only $ ` " \ and
+				// newline; before anything else it stays (regexes like "\.service")
+				if s[j] == '\\' && j+1 < len(s) && strings.IndexByte("$`\"\\\n", s[j+1]) >= 0 {
 					j++
-					word.WriteByte(s[j])
-					continue
 				}
 				word.WriteByte(s[j])
 			}

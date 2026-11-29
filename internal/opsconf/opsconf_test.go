@@ -17,11 +17,12 @@ OPS_D+=" b"
 $(touch /tmp/pwned)
 OPS_E=$(id)
 not an assignment
+OPS_G="^(nginx|cron)\.service$ \"q\" \\ \$x"
 OPS_F="unterminated
 `), 0o600)
 	c := Load(p)
 	want := map[string]string{"OPS_A": "plain", "OPS_B": "two words", "OPS_C": `^(nginx|cron)(\.service)?$`,
-		"OPS_D": "a b", "OPS_E": "$(id)"}
+		"OPS_D": "a b", "OPS_E": "$(id)", "OPS_G": `^(nginx|cron)\.service$ "q" \ $x`}
 	for k, v := range want {
 		if c[k] != v {
 			t.Errorf("%s = %q, want %q", k, c[k], v)
