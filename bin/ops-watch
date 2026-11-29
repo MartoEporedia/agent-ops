@@ -13,6 +13,7 @@ when it clears (state in /var/lib/ops/watch). The agent reads the same signals w
 Settings come from /etc/ops/ops.conf (OPS_WATCH_*, OPS_CERT_GLOBS, OPS_NGINX_ACCESS_GLOBS,
 OPS_DAILY_*); see etc/ops.conf.example.
 """
+import datetime
 import glob
 import hashlib
 import json
@@ -246,8 +247,8 @@ def web_window():
                 m = rx.match(l)
                 if not m:
                     continue
-                try:
-                    t = time.mktime(time.strptime(m.group(2).split()[0], "%d/%b/%Y:%H:%M:%S"))
+                try:   # honour the offset written in the log
+                    t = datetime.datetime.strptime(m.group(2), "%d/%b/%Y:%H:%M:%S %z").timestamp()
                 except ValueError:
                     continue
                 if t < cut:

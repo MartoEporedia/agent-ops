@@ -76,3 +76,10 @@ def test_symlinked_log_is_not_read(tmp_path):
     env = dict(os.environ, OPS_CONF=str(conf)); env.pop("SUDO_USER", None)
     subprocess.run([str(REPO / "bin" / "ops-logscan")], env=env, check=True)
     assert json.loads((tmp_path / "r2" / "logscan" / "incidents.json").read_text())["incidents"] == []
+
+
+def test_curl_is_not_a_scanner_and_offsets_are_honoured(tmp_path):
+    t = time.strftime("%d/%b/%Y:%H:%M:%S", time.gmtime(time.time() + 3600)) + " +0100"   # now, in CET
+    lines = [f'10.0.0.9 - - [{t}] "GET /health HTTP/1.1" 200 2 "-" "curl/8.5.0"']
+    _, _, paths, scanners, _ = run_scan(tmp_path, lines)
+    assert "/health" in paths and "/health" not in scanners

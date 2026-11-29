@@ -16,6 +16,7 @@ pseudonyms.json (root-only, entries expire after OPS_LOGSCAN_RETENTION_DAYS).
   ops-logscan            analyse the last OPS_LOGSCAN_WINDOW hours (default 24)
   ops-logscan --resolve <pseudonym>   print the real value (root only; used by `ops ban`)
 """
+import datetime
 import glob
 import hashlib
 import hmac
@@ -70,8 +71,11 @@ ATTACK = {
     "xss": re.compile(r"(<script|%3cscript|javascript:|onerror=)", re.I),
     "rce": re.compile(r"(;|%3b|\|)(\s|%20)*(wget|curl|sh|bash)\b|\$\{jndi:|/bin/sh", re.I),
 }
+# Tools that only scanners use. curl, python-requests and Go clients are left out on purpose:
+# health checks and legitimate API clients use them too. Add your own with OPS_LOGSCAN_SCANNER_UA.
 SCANNER_UA = re.compile(r"(zgrab|masscan|nmap|nikto|sqlmap|nuclei|httpx|gobuster|dirbuster|wpscan|"
-                        r"censys|shodan|expanse|l9explore|python-requests|go-http-client|curl/)", re.I)
+                        r"censys|shodan|expanse|l9explore|internetmeasurement"
+                        + "".join("|" + re.escape(x) for x in C.get("OPS_LOGSCAN_SCANNER_UA", "").split()) + ")", re.I)
 LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \S+(?: "[^"]*" "([^"]*)")?')
 
 
@@ -182,8 +186,8 @@ def analyse(now=None):
                 if not m:
                     continue
                 ip, ts, method, path, status, ua = m.groups()
-                try:
-                    t = time.mktime(time.strptime(ts.split()[0], "%d/%b/%Y:%H:%M:%S"))
+                try:   # the log carries its own offset: honour it whatever the host timezone
+                    t = datetime.datetime.strptime(ts, "%d/%b/%Y:%H:%M:%S %z").timestamp()
                 except ValueError:
                     continue
                 if t < cut:
