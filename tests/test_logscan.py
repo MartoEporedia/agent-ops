@@ -176,7 +176,7 @@ def test_declared_spa_site_with_varying_size(tmp_path):
              line("8.8.8.8", "GET", "/backup.sql", 200, size=90000)]
     # not declared: an untrusted log gives no baseline, both stay critical
     _, inc, *_ = run_scan(tmp_path, lines, extra='OPS_LOGSCAN_TRUSTED_OWNERS="nobody"\n')
-    assert sum(i["kind"] == "sensitive-path-200" for i in inc) == 2
+    assert sum(i["kind"] == "sensitive-path-200" for i in inc) == 1   # /.env (/backup.sql is not a listed path)
     t = tmp_path / "spa"; t.mkdir()
     _, inc, *_ = run_scan(t, lines + [line("8.8.8.8", "GET", "/.git/config", 200, size=20000)],
                           extra='OPS_LOGSCAN_TRUSTED_OWNERS="nobody"\nOPS_LOGSCAN_SPA_SITES="default"\n')
