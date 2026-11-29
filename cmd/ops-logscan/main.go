@@ -128,18 +128,39 @@ type pseudonyms struct {
 	m   map[string]*entry
 }
 
-// monthly key, root-only; old keys are deleted so old pseudonyms link to nothing
+// monthly key, root-only; old keys are deleted so old pseudonyms link to nothing.
+// Fails closed: without a valid 32-byte key no pseudonym is computed (an empty or
+// partial key would make pseudonyms computable by anyone).
 func loadKey() []byte {
-	os.MkdirAll(state, 0o700)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		fatal("state directory: %v", err)
+	}
 	path := filepath.Join(state, "key-"+time.Now().UTC().Format("200601"))
 	if _, err := os.Stat(path); err != nil {
 		k := make([]byte, 32)
-		rand.Read(k)
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			f.Write(k)
-			f.Close()
+		if _, err := rand.Read(k); err != nil {
+			fatal("random key: %v", err)
 		}
+		tmp, err := os.CreateTemp(state, ".key-*")
+		if err != nil {
+			fatal("key: %v", err)
+		}
+		_, werr := tmp.Write(k)
+		serr := tmp.Sync()
+		cerr := tmp.Close()
+		if werr != nil || serr != nil || cerr != nil {
+			os.Remove(tmp.Name())
+			fatal("key: write failed")
+		}
+		if err := os.Link(tmp.Name(), path); err != nil && !os.IsExist(err) { // never overwrite
+			os.Remove(tmp.Name())
+			fatal("key: %v", err)
+		}
+		os.Remove(tmp.Name())
+	}
+	k, err := os.ReadFile(path)
+	if err != nil || len(k) != 32 {
+		fatal("key %s unreadable or corrupt (remove it to start a new month of pseudonyms)", path)
 	}
 	old, _ := filepath.Glob(filepath.Join(state, "key-*"))
 	for _, o := range old {
@@ -147,8 +168,12 @@ func loadKey() []byte {
 			os.Remove(o)
 		}
 	}
-	k, _ := os.ReadFile(path)
 	return k
+}
+
+func fatal(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "ops-logscan: "+format+"\n", a...)
+	os.Exit(1)
 }
 
 func newPseudonyms() *pseudonyms {
