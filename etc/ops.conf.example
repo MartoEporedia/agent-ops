@@ -4,6 +4,8 @@
 # build provenance). Empty: use build/ if present, else the shell versions.
 # OPS_RELEASE=v0.1.0
 # OPS_IMPL=go            # shell: always install the shell versions
+# OPS_REQUIRE_ATTESTATION=no   # yes: refuse to install release binaries without gh (provenance check)
+# OPS_ALLOW_UNATTESTED=no      # yes: accept a release without attestation bundle (checksums only)
 
 # Unprivileged user the agent runs as. Its only sudo rule: /usr/local/sbin/ops
 OPS_AGENT_USER=ops-agent

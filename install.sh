@@ -72,16 +72,33 @@ case "${1:-}" in
       done
       (cd "$HERE/build" && grep -E " ops(-logscan|-watch|-secrets)?-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
         || { echo "release $rel: checksums do not match" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
-      # build provenance, offline with the release's attestation bundle (no GitHub login);
-      # releases before v0.1.3 have no bundle: checksums only
-      if command -v gh >/dev/null && curl -fsSL --max-time 60 -o "$HERE/build/attestation.sigstore.jsonl" "$url/attestation.sigstore.jsonl" 2>/dev/null; then
+      # build provenance, offline with the release's attestation bundle (no GitHub login).
+      # Fail closed: from v0.1.3 on, with gh installed, a missing bundle or a failed check
+      # stops the install (binaries, checksums and bundle come from the same release, so a
+      # missing bundle could be a downgrade). OPS_ALLOW_UNATTESTED=yes accepts checksums only;
+      # OPS_REQUIRE_ATTESTATION=yes also refuses to install without gh.
+      old_rel=no; [[ "$(printf '%s\n%s\n' "$rel" v0.1.3 | sort -V | head -1)" != v0.1.3 ]] && old_rel=yes
+      unattested() {
+        if [[ $(conf OPS_ALLOW_UNATTESTED no) == yes || $old_rel == yes ]]; then
+          echo "release $rel: checksums only ($1)" >&2
+        else
+          echo "release $rel: $1; refusing (OPS_ALLOW_UNATTESTED=yes to accept checksums only)" >&2
+          rm -f "$HERE"/build/*-linux-*; exit 1
+        fi
+      }
+      if ! command -v gh >/dev/null; then
+        if [[ $(conf OPS_REQUIRE_ATTESTATION no) == yes ]]; then
+          echo "OPS_REQUIRE_ATTESTATION=yes but gh is not installed" >&2; rm -f "$HERE"/build/*-linux-*; exit 1
+        fi
+        echo "release $rel: checksums only (install gh to check the build provenance)" >&2
+      elif curl -fsSL --max-time 60 -o "$HERE/build/attestation.sigstore.jsonl" "$url/attestation.sigstore.jsonl"; then
         for f in "$HERE"/build/*-linux-"$arch"; do
           gh attestation verify "$f" --bundle "$HERE/build/attestation.sigstore.jsonl" --repo MartoEporedia/agent-ops >/dev/null 2>&1 \
-            || { echo "release $rel: provenance of $(basename "$f") not verified" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
+            || { echo "release $rel: provenance of $(basename "$f") NOT verified" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
         done
         echo "release $rel: build provenance verified"
       else
-        echo "release $rel: checksums only (no gh, or no attestation bundle in the release)" >&2
+        unattested "no attestation bundle in the release"
       fi
       chmod 0755 "$HERE"/build/*-linux-"$arch"
       echo "release $rel downloaded and verified"
