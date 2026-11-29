@@ -55,6 +55,8 @@ case "${1:-}" in
     install -d -m 0755 "$LIB" "$LIB/bin" "$LIB/modules" "$LIB/scan" "$LIB/secrets" "$LIB/harness"
     install -d -m 0711 /etc/ops
     install -d -m 0700 /var/lib/ops /var/lib/ops/reports /var/lib/ops/watch
+    # the new ops.conf first: everything below reads it (OPS_RELEASE, OPS_IMPL, ...)
+    install -m 0644 "$cfg/ops.conf" /etc/ops/ops.conf
     # Go binaries: from build/ (make build), else downloaded from the GitHub release of
     # OPS_RELEASE (e.g. v0.1.0) and checked against its SHA256SUMS, plus the build
     # provenance when gh is available. Without them the shell versions are installed.
@@ -118,7 +120,6 @@ case "${1:-}" in
     install -m 0644 "$HERE"/lib/scan/*.sh "$LIB/scan/"
     install -m 0600 "$HERE/lib/secrets/backends.py" "$LIB/secrets/backends.py"
     install -m 0755 "$HERE/harness/render.py" "$HERE/harness/run-headless" "$LIB/harness/"
-    install -m 0644 "$cfg/ops.conf" /etc/ops/ops.conf
     [[ -e $cfg/accepted-risks.tsv ]] && install -m 0644 "$cfg/accepted-risks.tsv" /etc/ops/accepted-risks.tsv
     [[ -e $cfg/envs.conf ]] && install -m 0600 "$cfg/envs.conf" /etc/ops/envs.conf
     [[ -e $cfg/secrets.conf ]] && install -m 0600 "$cfg/secrets.conf" /etc/ops/secrets.conf
