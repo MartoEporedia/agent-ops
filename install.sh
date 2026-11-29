@@ -72,11 +72,16 @@ case "${1:-}" in
       done
       (cd "$HERE/build" && grep -E " ops(-logscan|-watch|-secrets)?-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
         || { echo "release $rel: checksums do not match" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
-      if command -v gh >/dev/null; then
+      # build provenance, offline with the release's attestation bundle (no GitHub login);
+      # releases before v0.1.3 have no bundle: checksums only
+      if command -v gh >/dev/null && curl -fsSL --max-time 60 -o "$HERE/build/attestation.sigstore.jsonl" "$url/attestation.sigstore.jsonl" 2>/dev/null; then
         for f in "$HERE"/build/*-linux-"$arch"; do
-          gh attestation verify "$f" --repo MartoEporedia/agent-ops >/dev/null \
+          gh attestation verify "$f" --bundle "$HERE/build/attestation.sigstore.jsonl" --repo MartoEporedia/agent-ops >/dev/null 2>&1 \
             || { echo "release $rel: provenance of $(basename "$f") not verified" >&2; rm -f "$HERE"/build/*-linux-*; exit 1; }
         done
+        echo "release $rel: build provenance verified"
+      else
+        echo "release $rel: checksums only (no gh, or no attestation bundle in the release)" >&2
       fi
       chmod 0755 "$HERE"/build/*-linux-"$arch"
       echo "release $rel downloaded and verified"

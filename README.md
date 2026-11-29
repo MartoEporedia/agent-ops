@@ -77,21 +77,38 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
 - a **daily report** with numbered fix proposals (R1, R2… with cause, steps, check, rollback),
   turned into pull requests on your configuration repository by the workstation inbox
 
+## Implementation
+
+The four tools that run as root are **Go binaries** without dependencies: `ops`, `ops-logscan`,
+`ops-watch`, `ops-secrets`. They run no shell, and they parse `ops.conf` as data instead of
+executing it. The scripts that orchestrate or that you may want to read and adapt stay in bash:
+`ops-scan` (trivy), `daily-report`, `ops-notify`, the fetch gate, the workstation inbox and the
+installer. The original shell/Python versions of the four tools are still in `bin/` and pass the
+same test suites. They are a fallback (`OPS_IMPL=shell`) and will be removed in a future release.
+
+Releases ([GitHub releases](https://github.com/MartoEporedia/agent-ops/releases)) ship static
+binaries for linux amd64/arm64, `SHA256SUMS` and a **build provenance attestation**. The installer
+checks both: the attestation offline with the bundle attached to the release, so servers need no
+GitHub login.
+
 ## Install
 
-On the server (Ubuntu 24.04 tested; needs docker, trivy, jq, python3 ≥ 3.9):
+On the server (Ubuntu 24.04 tested; needs docker, trivy, jq, python3 for the daily report; gh is
+optional and enables the provenance check):
 
 ```sh
-git clone https://github.com/MartoEporedia/agent-ops && cd agent-ops
+git clone https://github.com/MartoEporedia/agent-ops && cd agent-ops && git checkout v0.1.3
 sudo ./install.sh check
 mkdir -p ~/server-config && cp etc/ops.conf.example ~/server-config/ops.conf   # edit it; keep it in a private repo
+echo 'OPS_RELEASE=v0.1.3' >> ~/server-config/ops.conf       # Go binaries from that release
 sudo ./install.sh files ~/server-config
 sudo ./install.sh notify        # Telegram (pairing code) or webhook
 sudo ./install.sh enable
 ```
 
 Then log in as the agent user and start your harness there (`claude`, `codex` or `opencode`),
-signed in with your own account.
+signed in with your own account. To update, check out the new tag, set `OPS_RELEASE` to it, and
+run `install.sh files` again: every run backs up what it replaces in `/root/agent-ops-bak-<date>`.
 
 On your workstation, for fix pull requests:
 
@@ -103,10 +120,20 @@ scp ~/.ssh/ops_fetch.pub server: && ssh server sudo ./agent-ops/install.sh fetch
 
 ## Status
 
-Work in progress. Tested so far: unit and integration tests (bats, pytest) in an Ubuntu 24.04
-container, the installer end to end in a container, Codex rules with `codex execpolicy`. All secret
-backends are tested against fake CLIs; `aws_sm` and `aws_ssm` also ran against a real AWS account
-(check, boot sync, keys, set, unset). `oci`, `gcp` and `azure` have not been run against real accounts yet.
+In production on one host since 29 November 2026 (Ubuntu 24.04, ARM64, CloudPanel with WordPress
+and a dozen Docker stacks, Claude Code as the harness, OCI Vault for the env files). What has been
+tested, and how:
+
+| | how |
+|---|---|
+| `ops` (Go) | the bats suites run unchanged on the binary; on a VM, 23 read commands with output identical to the shell version; on the production host, output identical before/after the switch |
+| `ops-logscan`, `ops-secrets` (Go) | the pytest suites run unchanged on the binaries; logscan outputs identical to the Python version on real logs |
+| `ops-watch` (Go) | Go tests; same alerts and baseline as the Python version on a VM, except two deliberate changes (hidden files included, symlinks recorded by target) |
+| secret backends | all against fake CLIs; `aws_sm` and `aws_ssm` against a real AWS account; `oci` in production (read, boot sync); `gcp`, `azure` not on real accounts yet |
+| installer | end to end in a clean container and on a VM; release download and checksum check in production |
+| Claude Code | in production (headless daily report, interactive sessions) |
+| Codex CLI | rules checked with `codex execpolicy`; sandbox on Ubuntu 24.04 (needs the AppArmor profile); not yet run with a model |
+| opencode | configuration generated; not yet run with a model, so use the `read-only` profile |
 
 ## License
 
