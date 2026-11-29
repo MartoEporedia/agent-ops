@@ -55,7 +55,19 @@ case "${1:-}" in
     install -d -m 0755 "$LIB" "$LIB/bin" "$LIB/modules" "$LIB/scan" "$LIB/secrets" "$LIB/harness"
     install -d -m 0711 /etc/ops
     install -d -m 0700 /var/lib/ops /var/lib/ops/reports /var/lib/ops/watch
-    install -m 0755 "$HERE/bin/ops" /usr/local/sbin/ops
+    # ops: the Go binary when present (make build, or a release asset in build/), else the
+    # shell version. OPS_IMPL=shell in ops.conf forces the shell version.
+    arch=$(uname -m); case $arch in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+    if [[ -x "$HERE/build/ops-linux-$arch" && $(conf OPS_IMPL go) == go ]]; then
+      if [[ -s "$HERE/build/SHA256SUMS" ]]; then
+        (cd "$HERE/build" && grep " ops-linux-$arch\$" SHA256SUMS | sha256sum -c --quiet) \
+          || { echo "checksum of build/ops-linux-$arch does not match SHA256SUMS" >&2; exit 1; }
+      fi
+      install -m 0755 "$HERE/build/ops-linux-$arch" /usr/local/sbin/ops
+      echo "ops: Go binary ($arch)"
+    else
+      install -m 0755 "$HERE/bin/ops" /usr/local/sbin/ops
+    fi
     install -m 0755 "$HERE/bin/ops-scan" /usr/local/sbin/ops-scan
     install -m 0700 "$HERE/bin/ops-watch" /usr/local/sbin/ops-watch
     install -m 0700 "$HERE/bin/ops-notify" /usr/local/sbin/ops-notify

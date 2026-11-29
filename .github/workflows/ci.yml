@@ -16,8 +16,15 @@ jobs:
         run: shellcheck -S warning bin/ops bin/ops-notify bin/ops-scan bin/daily-report bin/ops-report-fetch inbox/ops-inbox.sh harness/run-headless lib/modules/*.sh lib/scan/*.sh
       - name: python syntax
         run: python3 -m py_compile bin/ops-watch bin/ops-logscan bin/ops-secrets lib/secrets/backends.py harness/render.py
-      - name: bats
+      - name: bats (shell implementation)
         run: bats tests/
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go vet, go test
+        run: go vet ./... && go test ./...
+      - name: bats (Go implementation of ops)
+        run: make test-bin && OPS_BIN=$PWD/build/ops-test bats tests/ops.bats tests/auto.bats
       - name: pytest
         # ops-secrets writes env files with chown: run as root, like on a server
         run: sudo -E python3 -m pytest -q -p no:cacheprovider tests/

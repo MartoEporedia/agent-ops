@@ -49,10 +49,8 @@ setup() { setup_ops; }
 
 @test "read-only profile refuses change commands for the agent user" {
   echo 'OPS_AGENT_PROFILE=read-only' >> "$OPS_CONF"
-  SUDO_USER=agent run env OPS_CONF="$OPS_CONF" OPS_LIB="$OPS_LIB" "$OPS" restart web-1
-  # under sudo the conf path is fixed, so emulate with a direct run instead
-  run bash -c "SUDO_USER=agent; export SUDO_USER; OPS_CONF='$OPS_CONF' OPS_LIB='$OPS_LIB' bash -c '
-    sed -e \"s#^  OPS_CONF=/etc/ops/ops.conf#  OPS_CONF=\$OPS_CONF#; s#^  OPS_LIB=/usr/local/lib/agent-ops#  OPS_LIB=\$OPS_LIB#\" \"$OPS\" > \"$T/ops-sudo\"; bash \"$T/ops-sudo\" restart web-1'"
+  make_sudo_ops
+  SUDO_USER=agent run "$T/ops-sudo" restart web-1
   [ "$status" -eq 3 ]
   [[ "$output" == *"read-only profile"* ]]
   ! grep -q "docker restart" "$STUB_LOG"
@@ -66,8 +64,8 @@ setup() { setup_ops; }
 
 @test "unknown profile value is treated as read-only for the agent" {
   echo 'OPS_AGENT_PROFILE=yes-please' >> "$OPS_CONF"
-  sed -e "s#^  OPS_CONF=/etc/ops/ops.conf#  OPS_CONF=$OPS_CONF#; s#^  OPS_LIB=/usr/local/lib/agent-ops#  OPS_LIB=$OPS_LIB#" "$OPS" > "$T/ops-sudo"
-  SUDO_USER=agent run bash "$T/ops-sudo" restart web-1
+  make_sudo_ops
+  SUDO_USER=agent run "$T/ops-sudo" restart web-1
   [ "$status" -eq 3 ]
 }
 
