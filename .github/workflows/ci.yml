@@ -15,7 +15,7 @@ jobs:
       - name: shellcheck
         run: shellcheck -S warning bin/ops bin/ops-notify bin/ops-scan bin/daily-report bin/ops-report-fetch inbox/ops-inbox.sh harness/run-headless lib/modules/*.sh lib/scan/*.sh
       - name: python syntax
-        run: python3 -m py_compile bin/ops-watch bin/ops-secrets lib/secrets/backends.py harness/render.py
+        run: python3 -m py_compile bin/ops-watch bin/ops-logscan bin/ops-secrets lib/secrets/backends.py harness/render.py
       - name: bats
         run: bats tests/
       - name: pytest

@@ -1,0 +1,8 @@
+[Unit]
+Description=ops-logscan: deterministic log analysis, pseudonymized (agent-ops)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ops-logscan
+Nice=15
+IOSchedulingClass=idle

@@ -64,7 +64,16 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   Secrets Manager / Parameter Store, Google Secret Manager or Azure Key Vault**
   ([docs/secrets.md](docs/secrets.md))
 - `ops restart|stack-up|unit-restart|nginx-reload|security-upgrade` — changes, with approval
-- optional modules: `nginx-logs` (`web`, `nginx-errors`), `http-routes`, `wordpress`, `cloudpanel`
+- optional modules: `nginx-logs` (`web`, `nginx-errors`), `http-routes`, `wordpress`, `cloudpanel`,
+  and **`logscan`**: an hourly deterministic log analysis (no LLM) that hands the agent only
+  aggregated results with **pseudonymized clients** (HMAC with a root-only monthly key):
+  security incidents (`ops incidents`: sensitive paths answered 200, brute force, floods, 5xx
+  spikes, traversal/SQLi/XSS/RCE patterns, SSH logins), the most used real routes normalized for
+  e2e and smoke tests (`ops paths`), scanner noise apart (`ops scanners`). `ops ban <pseudonym>`
+  is resolved by root: the agent never sees the real address
+- **configurable autonomy**: `OPS_AUTO_ACTIONS="restart=3/1h ban=20/1h"` lets the agent run those
+  change commands without approval; `ops` enforces the rate limit, audits and always notifies.
+  Default: none, every change needs a human
 - a **daily report** with numbered fix proposals (R1, R2… with cause, steps, check, rollback),
   turned into pull requests on your configuration repository by the workstation inbox
 

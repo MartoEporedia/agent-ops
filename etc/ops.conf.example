@@ -7,7 +7,9 @@ OPS_AGENT_USER=ops-agent
 #           that cannot enforce "ask", see README)
 OPS_AGENT_PROFILE=ask
 
-# Modules to load from /usr/local/lib/agent-ops/modules (order matters: cloudpanel after nginx-logs)
+# Modules to load from /usr/local/lib/agent-ops/modules (order matters: cloudpanel after nginx-logs).
+# Optional: logscan (hourly deterministic log analysis, pseudonymized: ops incidents/paths/ban),
+# http-routes, wordpress, cloudpanel.
 OPS_MODULES="docker system security secrets nginx-logs"
 
 # systemd units the agent may inspect and restart (regex). Never docker, ssh, containerd.
@@ -37,3 +39,9 @@ OPS_NGINX_ACCESS_GLOBS="/var/log/nginx/access.log"
 # Works with any profile: with read-only, these are the only changes the agent can make.
 OPS_AUTO_ACTIONS=""
 # OPS_AUTO_ACTIONS="restart=3/1h ban=20/1h"
+
+# logscan module: window, thresholds, how long pseudonyms stay resolvable (root-only map)
+# OPS_LOGSCAN_WINDOW=24  OPS_LOGSCAN_BRUTE=30  OPS_LOGSCAN_FLOOD=5000  OPS_LOGSCAN_5XX=50
+# OPS_LOGSCAN_RETENTION_DAYS=14
+# fail2ban jail used by `ops ban` (it must exist; recidive bans for a week by default)
+# OPS_BAN_JAIL=recidive

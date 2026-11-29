@@ -165,20 +165,26 @@ auto_limit() {
 
 # An autonomous action: rate limit, run, audit, notify the operator in any case.
 run_auto() {
-  local name="$1" lim cnt per now f recent rc; shift
+  local name="$1" lim cnt per now f recent rc lk args; shift
   lim=$(auto_limit "$name"); read -r cnt per <<<"$lim"
-  install -d -m 0700 "$OPS_AUTO_STATE"; f="$OPS_AUTO_STATE/$name"; now=$(date +%s); touch "$f"
-  recent=$(awk -v c=$((now - per)) '$1 >= c' "$f" 2>/dev/null | wc -l)
+  # arguments as they go to the audit log and the notification: quoted, one line, capped
+  args=$(printf '%q ' "$@" | tr -d '\n\r' | cut -c1-200); args=${args% }
+  install -d -m 0700 "$OPS_AUTO_STATE"; f="$OPS_AUTO_STATE/$name"
+  # check and record under one lock, so parallel calls cannot both pass the limit
+  exec {lk}>"$f.lock"; flock -x "$lk"
+  now=$(date +%s); touch "$f"
+  recent=$(awk -v c=$((now - per)) '$1 >= c' "$f" | wc -l)
   if (( recent >= cnt )); then
-    audit "auto-refused $name $* (limit $cnt per ${per}s)"
-    echo "autonomous action REFUSED, limit reached ($cnt per ${per}s): ops $name $*" | "$OPS_NOTIFY" || true
+    audit "auto-refused $name $args (limit $cnt per ${per}s)"
+    echo "autonomous action REFUSED, limit reached ($cnt per ${per}s): ops $name $args" | "$OPS_NOTIFY" || true
     echo "ops $name: refused, autonomous limit reached ($cnt per ${per}s). Ask a human." >&2
     exit 4
   fi
-  { awk -v c=$((now - per)) '$1 >= c' "$f" 2>/dev/null; echo "$now"; } > "$f.tmp" && mv -f "$f.tmp" "$f"
+  echo "$now" >> "$f"
+  exec {lk}>&-
   set +e; "${CMD_FUNC[$name]}" "$@"; rc=$?; set -e
-  audit "auto $name $* rc=$rc"
-  echo "autonomous action: ops $name $* -> $([[ $rc == 0 ]] && echo ok || echo "FAILED rc=$rc")" | "$OPS_NOTIFY" || true
+  audit "auto $name $args rc=$rc"
+  echo "autonomous action: ops $name $args -> $([[ $rc == 0 ]] && echo ok || echo "FAILED rc=$rc")" | "$OPS_NOTIFY" || true
   exit "$rc"
 }
 

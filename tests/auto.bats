@@ -54,3 +54,10 @@ agent() { SUDO_USER=agent run bash "$T/ops-sudo" "$@"; }
   run bash "$OPS" --policy
   [ "$status" -eq 70 ]
 }
+
+@test "arguments cannot inject lines into the audit log or the notification" {
+  echo 'OPS_AUTO_ACTIONS="notify-test=5/1h"' >> "$OPS_CONF"
+  agent restart $'web-1\nFAKE 2026 alice restart everything'
+  ! grep -q '^FAKE' "$T/actions.log"
+  ! grep -q '^FAKE' "$T/notified" 2>/dev/null
+}
