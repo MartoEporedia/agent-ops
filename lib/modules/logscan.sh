@@ -22,7 +22,9 @@ ops_scanners() { head -n 101 "$OPS_REPORTS/logscan/scanners.tsv" 2>/dev/null || 
 ops_ban() {  # <pseudonym>: ban the real client behind it in fail2ban (jail OPS_BAN_JAIL)
   local p="${1:-}" ip
   [[ "$p" =~ ^c-[0-9a-f]{10}$ ]] || { echo "usage: ops ban c-<10 hex> (a client pseudonym from ops incidents)" >&2; exit 2; }
-  ip=$("$OPS_LOGSCAN" --resolve "$p") || exit $?
+  # refuses SSH-login clients, addresses seen only in logs a site user can write, non-public
+  # addresses and fail2ban ignoreip
+  ip=$("$OPS_LOGSCAN" --resolve-for-ban "$p") || exit $?
   [[ "$ip" =~ ^[0-9a-fA-F.:]{3,45}$ ]] || { echo "the pseudonym does not resolve to an address" >&2; exit 2; }
   audit "ban $p (jail $OPS_BAN_JAIL)"   # the real address stays out of the audit the agent reads
   fail2ban-client set "$OPS_BAN_JAIL" banip "$ip" >/dev/null && echo "banned $p in $OPS_BAN_JAIL"

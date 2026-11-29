@@ -20,6 +20,8 @@ import datetime
 import glob
 import hashlib
 import hmac
+import ipaddress
+import pwd
 import json
 import os
 import re
@@ -61,6 +63,10 @@ BRUTE = int(C.get("OPS_LOGSCAN_BRUTE", "30"))      # 401/403 per client in the w
 FLOOD = int(C.get("OPS_LOGSCAN_FLOOD", "5000"))    # requests per client in the window
 SPIKE_5XX = int(C.get("OPS_LOGSCAN_5XX", "50"))    # 5xx per site in the window
 SSH_FAIL = int(C.get("OPS_LOGSCAN_SSH_FAIL", "20"))
+# Only addresses seen in logs owned by these users (in a directory not writable by others)
+# can be banned: a site user could otherwise write fake lines into a log it owns.
+TRUSTED_OWNERS = C.get("OPS_LOGSCAN_TRUSTED_OWNERS", "root www-data nginx").split()
+METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 SENSITIVE = re.compile(r"(^|/)(\.env|\.git|\.svn|\.hg|\.DS_Store|wp-config\.php|config\.php|\.aws|\.ssh|id_rsa|"
                        r"phpinfo\.php|server-status|actuator|\.well-known/security\.txt$)|/wp-login\.php|/xmlrpc\.php|"
@@ -107,9 +113,14 @@ class Pseudonyms:
         cut = time.time() - RETENTION_D * 86400
         self.map = {k: v for k, v in self.map.items() if v.get("seen", 0) >= cut}
 
-    def of(self, value, kind="c"):
+    def of(self, value, kind="c", bannable=False, protected=False):
+        """bannable: seen in a trusted log; protected: e.g. a successful SSH login (never banned)."""
         p = f"{kind}-" + hmac.new(self.key, value.encode(), hashlib.sha256).hexdigest()[:10]
-        self.map[p] = {"value": value, "seen": time.time()}
+        e = self.map.get(p, {"value": value})
+        e["seen"] = time.time()
+        e["bannable"] = e.get("bannable", False) or bannable
+        e["protected"] = e.get("protected", False) or protected
+        self.map[p] = e
         return p
 
     def save(self):
@@ -129,7 +140,9 @@ def normalize(path):
     p = re.sub(r"/[0-9a-f]{16,}(?=/|$)", "/{hex}", p, flags=re.I)
     p = re.sub(r"/\d+(?=/|$)", "/{id}", p)
     p = re.sub(r"/[A-Za-z0-9_-]{24,}(?=/|$)", "/{token}", p)
-    return p or "/"
+    # what reaches the agent: a safe character set, short segments (no free text)
+    p = "/".join(seg if re.fullmatch(r"[A-Za-z0-9._~{}%+-]{0,40}", seg) else "{x}" for seg in p.split("/"))
+    return p[:120] or "/"
 
 
 # ---------------- reading ----------------
@@ -154,6 +167,16 @@ def read_lines(path, max_bytes=64 << 20):
         return data.decode(errors="replace").splitlines()
     finally:
         os.close(fd)
+
+
+def trusted_log(path):
+    """Owned by a trusted user, in a directory nobody else can write to."""
+    try:
+        st, dst = os.stat(path), os.stat(os.path.dirname(path))
+        owners = {pwd.getpwuid(st.st_uid).pw_name, pwd.getpwuid(dst.st_uid).pw_name}
+    except (OSError, KeyError):
+        return False
+    return owners <= set(TRUSTED_OWNERS) and not dst.st_mode & 0o002
 
 
 def site_of(path):
@@ -181,6 +204,7 @@ def analyse(now=None):
             if os.path.realpath(f) != f:
                 continue
             site = site_of(f)
+            trusted = trusted_log(f)
             for line in read_lines(f):
                 m = LINE.match(line)
                 if not m:
@@ -192,8 +216,13 @@ def analyse(now=None):
                     continue
                 if t < cut:
                     continue
-                c = ps.of(ip)
+                try:
+                    ipaddress.ip_address(ip)
+                except ValueError:
+                    continue
+                c = ps.of(ip, bannable=trusted)
                 st = int(status)
+                method = method if method in METHODS else "OTHER"
                 per_client[(site, c)] += 1
                 npath = normalize(path)
                 attack = next((n for n, rx in ATTACK.items() if rx.search(path)), None)
@@ -227,6 +256,14 @@ def analyse(now=None):
     return inc, routes, scanners
 
 
+def valid_ip(v):
+    try:
+        ipaddress.ip_address(v)
+        return True
+    except ValueError:
+        return False
+
+
 def ssh(ps, add, cut, now):
     try:
         out = subprocess.run(["journalctl", "-u", "ssh", "-u", "sshd", "--since", f"@{int(cut)}", "--no-pager",
@@ -239,15 +276,15 @@ def ssh(ps, add, cut, now):
             t = float(line.split()[0])
         except (ValueError, IndexError):
             continue
-        m = re.search(r"Accepted (\S+) for (\S+) from (\S+)", line)
-        if m:
-            fp = re.search(r"(SHA256:\S+)", line)
-            add("ssh-login", "info", "ssh", ps.of(m.group(3)),
-                f"{m.group(1)} as {ps.of(m.group(2), 'u')}" + (f" key {fp.group(1)[:20]}" if fp else ""), t)
+        # sshd messages, anchored on the fixed tail: a user name cannot fake the address
+        m = re.search(r"sshd\[\d+\]: Accepted (\w+) for (\S{1,64}) from (\S+) port \d+(?: ssh2)?(?:: \S+ (SHA256:\S+))?$", line)
+        if m and valid_ip(m.group(3)):
+            add("ssh-login", "info", "ssh", ps.of(m.group(3), protected=True),
+                f"{m.group(1)} as {ps.of(m.group(2), 'u')}" + (f" key {m.group(4)[:20]}" if m.group(4) else ""), t)
             continue
-        m = re.search(r"(?:Failed \S+ for(?: invalid user)? \S+|Invalid user \S+) from (\S+)", line)
-        if m:
-            fails[ps.of(m.group(1))] += 1
+        m = re.search(r"sshd\[\d+\]: (?:Failed \w+ for (?:invalid user )?\S{0,64}|Invalid user \S{0,64}) from (\S+) port \d+(?: ssh2)?$", line)
+        if m and valid_ip(m.group(1)):
+            fails[ps.of(m.group(1), bannable=True)] += 1
     for c, n in fails.items():
         if n >= SSH_FAIL:
             add("ssh-brute-force", "medium", "ssh", c, f"{n} failed attempts", now)
@@ -275,7 +312,7 @@ def write(inc, routes, scanners):
         os.chmod(os.path.join(OUT, name), 0o600)
 
 
-def resolve(p):
+def resolve(p, ban=False):
     if not re.fullmatch(r"[cu]-[0-9a-f]{10}", p or ""):
         print("invalid pseudonym", file=sys.stderr)
         return 2
@@ -286,13 +323,39 @@ def resolve(p):
     if not v:
         print("unknown or expired pseudonym", file=sys.stderr)
         return 3
+    if ban:
+        ip = ipaddress.ip_address(v["value"])
+        if v.get("protected"):
+            print("refused: this client has logged in over SSH (it may be you)", file=sys.stderr); return 4
+        if not v.get("bannable"):
+            print("refused: seen only in logs a site user could write to", file=sys.stderr); return 4
+        if ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_link_local or ip.is_multicast or ip.is_unspecified:
+            print("refused: not a public address", file=sys.stderr); return 4
+        if ignored(ip):
+            print("refused: in fail2ban ignoreip", file=sys.stderr); return 4
     print(v["value"])
     return 0
 
 
+def ignored(ip):
+    """fail2ban ignoreip of the ban jail (addresses and networks)."""
+    jail = C.get("OPS_BAN_JAIL", "recidive")
+    try:
+        out = subprocess.run(["fail2ban-client", "get", jail, "ignoreip"], capture_output=True, text=True).stdout
+    except FileNotFoundError:
+        return False
+    for tok in re.findall(r"[0-9a-fA-F:.]+(?:/\d+)?", out):
+        try:
+            if ip in ipaddress.ip_network(tok, strict=False):
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def main():
-    if sys.argv[1:2] == ["--resolve"]:
-        sys.exit(resolve(sys.argv[2] if len(sys.argv) > 2 else ""))
+    if sys.argv[1:2] in (["--resolve"], ["--resolve-for-ban"]):
+        sys.exit(resolve(sys.argv[2] if len(sys.argv) > 2 else "", ban=sys.argv[1] == "--resolve-for-ban"))
     write(*analyse())
 
 
