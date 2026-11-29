@@ -9,7 +9,8 @@ OPS_ACCEPTED="${OPS_ACCEPTED:-/etc/ops/accepted-risks.tsv}"
 #   CVE-or-*  package-glob  where-glob  until(YYYY-MM-DD)  reason
 accepted() {
   python3 -c '
-import sys, fnmatch, datetime
+import sys, fnmatch, datetime, signal
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `ops cve | head` must not print a traceback
 today = datetime.date.today().isoformat(); rules = []
 try:
     for l in open(sys.argv[1]):

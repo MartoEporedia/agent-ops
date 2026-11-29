@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(./**)",
+      "Glob(./**)",
+      "Grep(./**)",
+      "Edit(./**)"
+    ],
+    "deny": [
+      "Bash",
+      "WebFetch",
+      "WebSearch",
+      "Edit(./.github/**)",
+      "Edit(./**/.claude/**)",
+      "Edit(./**/.codex/**)",
+      "Edit(./**/.opencode/**)",
+      "Edit(./**/authorized_keys*)",
+      "Edit(./**/known-ssh-keys*)",
+      "Edit(./.git)",
+      "Edit(./**/.git/**)",
+      "Edit(./**/.gitmodules)",
+      "Edit(./**/.gitattributes)"
+    ],
+    "defaultMode": "dontAsk"
+  }
+}

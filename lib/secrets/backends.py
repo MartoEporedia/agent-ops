@@ -138,7 +138,12 @@ class AWSSecretsManager(Backend):
             return {"AWS_CONFIG_FILE": self.conf.get("AWS_WRITER_CONFIG", "/etc/ops/aws/config"),
                     "AWS_SHARED_CREDENTIALS_FILE": self.conf.get("AWS_WRITER_CREDENTIALS", "/etc/ops/aws/credentials"),
                     "AWS_PROFILE": self.conf.get("AWS_WRITER_PROFILE", "ops-writer")}
-        # reader: only the instance profile, never credentials lying around in /root/.aws
+        if self.conf.get("AWS_READER_PROFILE"):
+            # hosts outside EC2: an explicit read-only profile (e.g. an IAM Roles Anywhere profile)
+            return {"AWS_CONFIG_FILE": self.conf.get("AWS_READER_CONFIG", "/etc/ops/aws/reader-config"),
+                    "AWS_SHARED_CREDENTIALS_FILE": self.conf.get("AWS_READER_CREDENTIALS", "/etc/ops/aws/reader-credentials"),
+                    "AWS_PROFILE": self.conf["AWS_READER_PROFILE"]}
+        # reader on EC2: only the instance profile, never credentials lying around in /root/.aws
         return {"AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null", "AWS_PROFILE": ""}
 
     def _aws(self, *args, write=False):

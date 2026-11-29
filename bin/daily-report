@@ -1,0 +1,74 @@
+#!/bin/bash
+# /usr/local/lib/agent-ops/bin/daily-report — runs as the agent user from
+# ops-daily-report.service. A headless agent with read-only rights writes the report;
+# everything deterministic (weekday, archiving, CVE HIGH diff) happens here, so the
+# agent never needs a shell beyond `sudo ops`.
+set -euo pipefail
+OPS_CONF=/etc/ops/ops.conf; LIB=/usr/local/lib/agent-ops
+OPS_HARNESS=claude-code; OPS_FULL_REPORT_DAY=1   # 1 = Monday
+# shellcheck source=/dev/null
+[[ -r $OPS_CONF ]] && . "$OPS_CONF"
+cd "$HOME"
+d=$(date -u +%F); dow=$(date -u +%u)
+mkdir -p work/daily work/security work/remediation
+
+# Full security report: on OPS_FULL_REPORT_DAY, or when report.md is missing or older than
+# 7 days. `touch ~/work/security/force-full` forces it once.
+sec=work/security/report.md; full=no; prev=none
+[[ -e work/security/force-full ]] && { full=yes; rm -f work/security/force-full; }
+if [[ $full == yes || $dow == "$OPS_FULL_REPORT_DAY" || ! -s $sec ]] || [[ -n $(find "$sec" -mtime +6 2>/dev/null) ]]; then
+  full=yes
+  if [[ -s $sec ]]; then
+    prev="work/security/report-$(date -r "$sec" +%F).md"
+    [[ -e $prev ]] && prev="work/security/report-$(date -r "$sec" +%F-%H%M).md"
+    cp -p --remove-destination "$sec" "$prev"; prev="$HOME/$prev"
+  fi
+fi
+
+# CVE HIGH: only lines not seen yesterday
+high="work/daily/$d.cve-high.tsv"
+rm -f -- "$high"; { sudo -n /usr/local/sbin/ops cve HIGH all 2>/dev/null || true; } | awk -F'\t' '$1=="HIGH"' | sort -u > "$high"
+yhigh="work/daily/$(date -u -d yesterday +%F).cve-high.tsv"
+if [[ -s $yhigh ]]; then
+  rm -f -- "work/daily/$d.cve-high-new.tsv"; comm -23 "$high" <(sort -u "$yhigh") > "work/daily/$d.cve-high-new.tsv"
+  hnote="new since yesterday: $(wc -l < "work/daily/$d.cve-high-new.tsv") lines in ~/work/daily/$d.cve-high-new.tsv"
+else
+  cp --remove-destination "$high" "work/daily/$d.cve-high-new.tsv"
+  hnote="no list from yesterday: all $(wc -l < "$high") lines are in ~/work/daily/$d.cve-high-new.tsv; treat them as a baseline, not as news"
+fi
+
+fullnote=""
+if [[ $full == yes ]]; then
+  fullnote="
+Only today (full security report):
+10. Also write the full security report as in AGENTS.md, section Vulnerabilities: \`ops cve CRITICAL all\`, \`ops cve HIGH\` (300 lines; the full list is in ~/work/daily/$d.cve-high.tsv, search it by component or image), \`ops inventory\`, \`ops ports\`, and the advisories of the official sources for what Trivy does not cover. Write ~/work/security/report.md ordered by real risk. The previous version is archived at $prev: read it and add at the top a section \"Compared with the previous report\" (new, fixed, still open). If it is \"none\", say so.
+11. In today's summary list the \"exposed and exploitable\" items (one line each, grouped if too many), still within 12 lines."
+fi
+
+prompt=$(cat "$LIB/daily-report.prompt")
+prompt="${prompt//\{\{FULL_REPORT\}\}/$fullnote}"
+prompt+="
+
+Context (computed by the script, do not derive it yourself):
+- date: $d, weekday: $dow (1 = Monday)
+- full security report today: $full
+- CVE HIGH $hnote"
+
+# The agent can write under ~/work, so never write through a path it may have turned
+# into a symlink: write to a fresh temp file, then rename over the target.
+for dir in work work/daily work/security work/remediation; do
+  [[ -d $dir && ! -L $dir ]] || { echo "$dir is not a plain directory" >&2; exit 1; }
+done
+put() { local t; t=$(mktemp "work/daily/.put.XXXXXX"); cat > "$t"; mv -fT -- "$t" "$1"; }
+out=$(mktemp); err=$(mktemp); trap 'rm -f "$out" "$err"' EXIT
+if printf '%s' "$prompt" | "$LIB/harness/run-headless" "$OPS_HARNESS" "$HOME/work" > "$out" 2> "$err"; then
+  put "work/daily/$d.summary.txt" < "$out"
+  put work/daily/latest-summary.txt < "$out"
+else
+  rm -f -- "work/daily/$d.summary.txt"
+  echo "daily report failed ($d, $OPS_HARNESS): $(tail -c 300 "$err")" | put work/daily/latest-summary.txt
+fi
+put "work/daily/$d.err" < "$err"
+find work/daily -type f -mtime +30 -delete
+find work/security -name 'report-*.md' -mtime +90 -delete
+find work/remediation -type f -mtime +30 -delete

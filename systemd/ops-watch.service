@@ -1,0 +1,8 @@
+[Unit]
+Description=ops-watch: deterministic security and health checks (agent-ops)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ops-watch
+Nice=10

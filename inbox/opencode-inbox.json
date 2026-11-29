@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": {
+    "bash": "deny",
+    "webfetch": "deny",
+    "websearch": "deny",
+    "task": "deny",
+    "skill": "deny",
+    "external_directory": "deny",
+    "edit": {
+      "*": "allow",
+      ".github/**": "deny",
+      "**/.claude/**": "deny",
+      "**/.codex/**": "deny",
+      "**/.opencode/**": "deny",
+      ".git": "deny",
+      "**/.git/**": "deny",
+      "**/.gitmodules": "deny",
+      "**/.gitattributes": "deny"
+    }
+  },
+  "mcp": {},
+  "share": "disabled",
+  "autoupdate": false
+}

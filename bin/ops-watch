@@ -288,8 +288,8 @@ def check_certs():
 
 def check_daily_report():
     """Today's daily report must exist by OPS_DAILY_LATE_UTC (a workstation picks it up from there)."""
-    if not DAILY_DIR:
-        return {}
+    if not DAILY_DIR or not glob.glob(f"{DAILY_DIR}/*.summary.txt"):
+        return {}  # off, or the report never ran yet (fresh install)
     now = time.gmtime()
     hh, mm = (int(x) for x in DAILY_LATE.split(":"))
     if (now.tm_hour, now.tm_min) < (hh, mm):

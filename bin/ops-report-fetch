@@ -1,0 +1,53 @@
+#!/bin/bash
+# /usr/local/bin/ops-report-fetch — the only thing the workstation's fetch key may run.
+#
+# ~<agent>/.ssh/authorized_keys:
+#   command="/usr/local/bin/ops-report-fetch",restrict ssh-ed25519 AAAA... ops-fetch
+#
+# Read-only access to the daily report files, plus one fixed-format message that
+# announces a fix pull request. With the forced command sshd puts the requested
+# command in $SSH_ORIGINAL_COMMAND. Accepted:
+#   status                                        date of the latest successful daily report
+#   get <YYYY-MM-DD> summary|report|remediation
+#   notify-pr <YYYY-MM-DD> R<n> <https://github.com/<OPS_GITHUB_OWNER>/<repo>/pull/<n>>
+set -euo pipefail
+export LC_ALL=C
+OPS_GITHUB_OWNER=""
+# shellcheck source=/dev/null
+[[ -r /etc/ops/ops.conf ]] && . /etc/ops/ops.conf
+W="$HOME/work"
+cmd="${SSH_ORIGINAL_COMMAND:-$*}"
+read -r verb a b c extra <<<"$cmd" || true
+log() { logger -t ops-report-fetch -- "$*"; }
+deny() { log "refused: '${cmd:0:200}'"; echo "ops-report-fetch: command not allowed" >&2; exit 2; }
+[[ -z "${extra:-}" ]] || deny
+date_ok() { [[ "$1" =~ ^20[0-9]{2}-[01][0-9]-[0-3][0-9]$ ]]; }
+
+case "${verb:-}" in
+  status)
+    [[ -z "${a:-}" ]] || deny
+    last=$(find "$W/daily" -maxdepth 1 -name '20*.summary.txt' -printf '%f\n' 2>/dev/null | sort | tail -1)
+    d=${last%.summary.txt}
+    echo "latest: ${d:-none}"
+    if [[ -n $d && -s "$W/remediation/$d.md" ]]; then echo "remediation: yes"; else echo "remediation: no"; fi
+    ;;
+  get)
+    date_ok "${a:-}" && [[ -z "${c:-}" ]] || deny
+    case "${b:-}" in
+      summary)     f="$W/daily/$a.summary.txt" ;;
+      report)      f="$W/daily/$a.md" ;;
+      remediation) f="$W/remediation/$a.md" ;;
+      *) deny ;;
+    esac
+    [[ -f "$f" && ! -L "$f" ]] || { echo "not found" >&2; exit 3; }
+    head -c 300000 "$f"
+    ;;
+  notify-pr)
+    [[ "$OPS_GITHUB_OWNER" =~ ^[A-Za-z0-9-]{1,39}$ ]] || deny
+    date_ok "${a:-}" && [[ "${b:-}" =~ ^R[0-9]{1,2}$ ]] \
+      && [[ "${c:-}" =~ ^https://github\.com/${OPS_GITHUB_OWNER}/[A-Za-z0-9._-]{1,60}/pull/[0-9]{1,6}$ ]] || deny
+    log "notify-pr $a $b $c"
+    echo "proposal $b of $a: pull request ready for review $c" | sudo -n /usr/local/sbin/ops notify
+    ;;
+  *) deny ;;
+esac
