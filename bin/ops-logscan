@@ -69,7 +69,7 @@ TRUSTED_OWNERS = C.get("OPS_LOGSCAN_TRUSTED_OWNERS", "root www-data nginx").spli
 METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 SENSITIVE = re.compile(r"(^|/)(\.env|\.git|\.svn|\.hg|\.DS_Store|wp-config\.php|config\.php|\.aws|\.ssh|id_rsa|"
-                       r"phpinfo\.php|server-status|actuator|\.well-known/security\.txt$)|/wp-login\.php|/xmlrpc\.php|"
+                       r"phpinfo\.php|server-status|actuator)|"
                        r"/phpmyadmin|/adminer|/vendor/phpunit|/cgi-bin/|/boaform|/HNAP1", re.I)
 ATTACK = {
     "traversal": re.compile(r"\.\./|%2e%2e|%252e", re.I),
@@ -82,7 +82,10 @@ ATTACK = {
 SCANNER_UA = re.compile(r"(zgrab|masscan|nmap|nikto|sqlmap|nuclei|httpx|gobuster|dirbuster|wpscan|"
                         r"censys|shodan|expanse|l9explore|internetmeasurement"
                         + "".join("|" + re.escape(x) for x in C.get("OPS_LOGSCAN_SCANNER_UA", "").split()) + ")", re.I)
-LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) \S+(?: "[^"]*" "([^"]*)")?')
+LINE = re.compile(r'^(\S+) \S+ \S+ \[([^\]]+)\] "(\S+) (\S+)[^"]*" (\d{3}) (\d+|-)(?: "[^"]*" "([^"]*)")?')
+# login endpoints: a 200 there is a login attempt (WordPress answers 200 to failed logins), not a leak
+LOGIN = re.compile(r"/(wp-login\.php|xmlrpc\.php)$", re.I)
+WP_LOGIN_FLOOD = int(C.get("OPS_LOGSCAN_WP_LOGIN", "50"))
 
 
 # ---------------- pseudonyms ----------------
@@ -208,6 +211,9 @@ def analyse(now=None):
 
     per_client = Counter(); denied = Counter(); s5 = Counter()
     routes = defaultdict(Counter); scanners = Counter()
+    logins = defaultdict(lambda: [0, set(), False])   # site -> attempts, clients, trusted
+    home_size = defaultdict(Counter)                   # site -> sizes of GET / 200 (SPA fallback)
+    sensitive_hits = []                                # decided after all lines: size vs fallback
     for g in ACCESS_GLOBS:
         for f in glob.glob(g):
             if os.path.realpath(f) != f:
@@ -218,7 +224,7 @@ def analyse(now=None):
                 m = LINE.match(line)
                 if not m:
                     continue
-                ip, ts, method, path, status, ua = m.groups()
+                ip, ts, method, path, status, size, ua = m.groups()
                 try:   # the log carries its own offset: honour it whatever the host timezone
                     t = datetime.datetime.strptime(ts, "%d/%b/%Y:%H:%M:%S %z").timestamp()
                 except ValueError:
@@ -239,9 +245,14 @@ def analyse(now=None):
                 scanner = bool(ua and SCANNER_UA.search(ua))
                 if attack:
                     add(f"attack:{attack}", "high" if st < 400 else "medium", site, c, f"{method} {npath} -> {st}", t, trusted)
-                if sensitive:
+                if method == "GET" and npath == "/" and st == 200 and size != "-":
+                    home_size[site][size] += 1
+                if LOGIN.search(path.split("?", 1)[0]) and method == "POST":
+                    lg = logins[site]; lg[0] += 1; lg[1].add(c); lg[2] = lg[2] or trusted
+                    scanners[(site, npath)] += 1
+                elif sensitive:
                     if st == 200:
-                        add("sensitive-path-200", "critical", site, c, f"{method} {npath}", t, trusted)
+                        sensitive_hits.append((site, c, method, npath, size, t, trusted))
                     scanners[(site, npath)] += 1
                 elif scanner or attack:
                     scanners[(site, npath)] += 1
@@ -251,6 +262,19 @@ def analyse(now=None):
                     denied[(site, c, trusted)] += 1
                 if st >= 500:
                     s5[site] += 1
+    # a sensitive path answered 200 with the same size as the home page is an SPA/catch-all
+    # fallback (the app, not the file): reported once per site as info, not as a leak
+    fallback = Counter()
+    for site, c, method, npath, size, t, tr in sensitive_hits:
+        if size != "-" and home_size[site] and size in home_size[site]:
+            fallback[site] += 1
+        else:
+            add("sensitive-path-200", "critical", site, c, f"{method} {npath}", t, tr)
+    for site, n in fallback.items():
+        add("sensitive-path-fallback", "info", site, "-", f"{n} sensitive paths answered with the home page (catch-all)", now)
+    for site, (n, clients, tr) in logins.items():
+        if n >= WP_LOGIN_FLOOD:
+            add("login-flood", "high", site, "-", f"{n} login POSTs from {len(clients)} clients", now)
     for (site, c, tr), n in denied.items():
         if n >= BRUTE:
             add("brute-force", "high", site, c, f"{n} denied requests (401/403)", now, tr)

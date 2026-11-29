@@ -11,8 +11,8 @@ REPO = Path(__file__).resolve().parent.parent
 NOW = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime())
 
 
-def line(ip, method, path, status, ua="Mozilla/5.0"):
-    return f'{ip} - - [{NOW}] "{method} {path} HTTP/1.1" {status} 123 "-" "{ua}"'
+def line(ip, method, path, status, ua="Mozilla/5.0", size=123):
+    return f'{ip} - - [{NOW}] "{method} {path} HTTP/1.1" {status} {size} "-" "{ua}"'
 
 
 def run_scan(tmp_path, lines, extra=""):
@@ -126,7 +126,7 @@ def test_a_forged_incident_in_an_untrusted_log_cannot_ban_an_address_seen_elsewh
     trusted = tmp_path / "trusted"; trusted.mkdir()
     (trusted / "access.log").write_text(line("8.8.4.4", "GET", "/", 200) + "\n")
     untrusted = tmp_path / "untrusted"; untrusted.mkdir()
-    (untrusted / "access.log").write_text(line("8.8.4.4", "GET", "/.env", 200) + "\n")
+    (untrusted / "access.log").write_text(line("8.8.4.4", "GET", "/.env", 200, size=84) + "\n")
     os.chown(untrusted / "access.log", 65534, 65534)   # owned by nobody: not trusted
     conf = tmp_path / "ops.conf"
     conf.write_text(f'OPS_NGINX_ACCESS_GLOBS="{trusted}/access.log {untrusted}/access.log"\n'
@@ -137,3 +137,19 @@ def test_a_forged_incident_in_an_untrusted_log_cannot_ban_an_address_seen_elsewh
     c = next(i["client"] for i in inc if i["kind"] == "sensitive-path-200")
     r = resolve(env, "--resolve-for-ban", c)
     assert r.returncode == 4 and "trusted" in r.stderr
+
+
+def test_spa_fallback_is_not_a_leak(tmp_path):
+    lines = [line("8.8.4.4", "GET", "/", 200, size=1500), line("8.8.8.8", "GET", "/.env", 200, size=1500),
+             line("8.8.8.8", "GET", "/backup/.env", 200, size=84)]
+    _, inc, *_ = run_scan(tmp_path, lines)
+    kinds = [i["kind"] for i in inc]
+    assert kinds.count("sensitive-path-200") == 1          # only the one with a different size
+    assert "sensitive-path-fallback" in kinds
+
+
+def test_wordpress_login_posts_are_a_login_flood_not_a_leak(tmp_path):
+    lines = [line(f"8.8.{i // 250}.{i % 250}", "POST", "/wp-login.php", 200) for i in range(60)]
+    _, inc, *_ = run_scan(tmp_path, lines)
+    kinds = {i["kind"] for i in inc}
+    assert "sensitive-path-200" not in kinds and "login-flood" in kinds
