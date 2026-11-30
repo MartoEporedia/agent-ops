@@ -198,3 +198,12 @@ def test_php_executed_with_empty_body_is_not_a_leak(tmp_path):
     assert "sensitive-php-executed" in kinds
     assert kinds.count("sensitive-path-200") == 4        # leaked source, phpunit, PATH_INFO, upload
     assert all(i["client"].startswith("c-") for i in inc if i["kind"] == "sensitive-php-executed")
+
+
+def test_declared_spa_site_with_a_single_home_sample(tmp_path):
+    lines = [line("8.8.4.4", "GET", "/", 200, size=1673), line("8.8.8.8", "GET", "/cgi-bin/", 200, size=1673),
+             line("8.8.8.8", "GET", "/.git/config", 200, size=20000)]
+    _, inc, *_ = run_scan(tmp_path, lines, extra='OPS_LOGSCAN_TRUSTED_OWNERS="nobody"\nOPS_LOGSCAN_SPA_SITES="default"\n')
+    kinds = [i["kind"] for i in inc]
+    assert "sensitive-path-fallback" in kinds
+    assert kinds.count("sensitive-path-200") == 1     # the 20 KB /.git/config stays critical
