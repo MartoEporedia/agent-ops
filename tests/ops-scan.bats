@@ -66,3 +66,15 @@ STUB
   run bash "$REPO/bin/ops-scan"
   grep -q hook-ran "$T/reports/inventory.txt"
 }
+
+
+@test "a failing host scan is retried with twice the timeout and its findings are carried over" {
+  sed -i 's#  \*rootfs\*) out=.*#  *rootfs*) echo "FATAL context deadline exceeded" >\&2; exit 1 ;;#' "$T/bin/trivy"
+  echo '{"where":"host:ubuntu 24.04","id":"CVE-HOST","pkg":"linux","installed":"1","fixed":"2","severity":"CRITICAL","title":""}' > "$T/reports/cve.jsonl"
+  echo 'OPS_SCAN_HOST_TIMEOUT=20m' >> "$OPS_CONF"
+  run bash "$REPO/bin/ops-scan"
+  grep -q -- "rootfs.*--timeout 20m" "$STUB_LOG"
+  grep -q -- "rootfs.*--timeout 40m" "$STUB_LOG"
+  grep -qP '^ERROR\thost\t.*deadline exceeded' "$T/reports/coverage.txt"
+  grep -q CVE-HOST "$T/reports/cve.jsonl"
+}
