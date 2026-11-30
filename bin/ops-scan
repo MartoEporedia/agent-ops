@@ -18,6 +18,7 @@ else OPS_CONF=/etc/ops/ops.conf; OPS_LIB=/usr/local/lib/agent-ops; fi
 OPS_REPORTS=/var/lib/ops/reports
 OPS_MODULES="docker system security"
 OPS_SCAN_HOST_SKIP="/proc,/sys,/home,/var/lib/docker,/var/lib/containerd,/snap"
+OPS_SCAN_HOST_TIMEOUT=30m   # trivy's default (5m) is too short for a full host; one retry at twice this
 OPS_SCAN_IMAGE_SKIP="/tmp"   # upstream images often leave source trees and lockfiles in /tmp
 # shellcheck source=/dev/null
 [[ -r "$OPS_CONF" ]] && . "$OPS_CONF"
@@ -28,8 +29,16 @@ install -d -m 0700 "$OUT"
 NICE="nice -n 19 ionice -c3"
 
 # 1. host
-$NICE trivy rootfs --quiet --scanners vuln --severity HIGH,CRITICAL --format json \
-  --skip-dirs "$OPS_SCAN_HOST_SKIP" --output "$TMP/host.json" / 2>"$TMP/host.err"
+# timeout from ops.conf, one retry at twice the time; if both fail, last night's host lines
+# are carried over (below) so a failed scan never looks like fixed CVEs
+scan_host() {
+  rm -f "$TMP/host.json"
+  $NICE trivy rootfs --quiet --timeout "$1" --scanners vuln --severity HIGH,CRITICAL --format json \
+    --skip-dirs "$OPS_SCAN_HOST_SKIP" --output "$TMP/host.json" / 2>"$TMP/host.err"
+}
+host_t=$OPS_SCAN_HOST_TIMEOUT
+[[ "$host_t" =~ ^([0-9]{1,4})([mh])$ ]] || host_t=30m
+scan_host "$host_t" || scan_host "$((${host_t%[mh]} * 2))${host_t: -1}" || rm -f "$TMP/host.json"
 
 # 2. running images, by ID
 : > "$TMP/images.jsonl"; : > "$TMP/coverage.txt"; : > "$TMP/images.err"; : > "$TMP/stale.jsonl"
@@ -51,7 +60,12 @@ while read -r id img; do
   fi
 done < "$TMP/running.txt"
 if [[ -s "$TMP/host.json" ]]; then printf 'ok\thost\n' >> "$TMP/coverage.txt"
-else printf 'ERROR\thost\t%s\n' "$(tail -1 "$TMP/host.err" | cut -c1-200)" >> "$TMP/coverage.txt"; fi
+else
+  err=$(grep -oE '(FATAL|ERROR).*' "$TMP/host.err" | tail -1 | tr -c '[:alnum:][:space:].,:;/_=()+-' ' ' | cut -c1-200)
+  printf 'ERROR\thost\t%s\n' "${err:-trivy failed without a message}" >> "$TMP/coverage.txt"
+  { echo "== host"; tail -20 "$TMP/host.err"; } >> "$TMP/images.err"
+  [[ -s "$OUT/cve.jsonl" ]] && jq -c 'select(.where | startswith("host:"))' "$OUT/cve.jsonl" >> "$TMP/stale.jsonl"
+fi
 
 # 3. summaries: CVE, package, installed, fixed, severity, where. No paths under /home.
 jq -c '.Results[]? | .Target as $t | .Vulnerabilities[]? |

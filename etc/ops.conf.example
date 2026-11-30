@@ -58,3 +58,8 @@ OPS_AUTO_ACTIONS=""
 # fail2ban jail used by `ops ban`: the installer creates "agent-ops" (manual bans only,
 # every port; use OPS_BAN_ACTION=ufw on ufw hosts if you prefer)
 # OPS_BAN_JAIL=agent-ops  OPS_BAN_ACTION=iptables-allports  OPS_BAN_TIME=1d
+
+# Nightly scan of the host (ops-scan): directories to skip and the trivy timeout (one retry
+# at twice the time; if both fail, last night's host lines are kept and coverage says so)
+# OPS_SCAN_HOST_SKIP="/proc,/sys,/home,/var/lib/docker,/var/lib/containerd,/snap,/backup"
+# OPS_SCAN_HOST_TIMEOUT=30m
