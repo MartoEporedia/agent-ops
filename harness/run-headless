@@ -5,6 +5,9 @@
 # mode that skips approvals or the sandbox.
 set -euo pipefail
 h="${1:?harness}"; wd="${2:?workdir}"
+# systemd gives a minimal PATH; harnesses are usually installed per user (claude's native
+# installer: ~/.local/bin; npm prefix: ~/.npm-global/bin; bun: ~/.bun/bin)
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
 prompt="$(cat)"
 cd "$wd"
 case "$h" in
