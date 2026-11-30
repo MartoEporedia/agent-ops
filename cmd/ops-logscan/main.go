@@ -507,6 +507,20 @@ func analyse() *analysis {
 			dominant[site] = best
 		}
 	}
+	// declared SPA sites: the operator vouches for the fallback, so any size seen for "/"
+	// (even once) counts, within the tolerance
+	near := func(site, size string) bool {
+		x, err := strconv.Atoi(size)
+		if err != nil {
+			return false
+		}
+		for sz := range homeSize[site] {
+			if y, err := strconv.Atoi(sz); err == nil && abs(x-y) <= spaTol {
+				return true
+			}
+		}
+		return false
+	}
 	fallback := newCounter[string]()
 	for _, h := range hits {
 		// PHP runs wp-config.php/config.php and prints nothing: a near-empty 200 is not the source
@@ -516,12 +530,7 @@ func analyse() *analysis {
 			a.add("sensitive-php-executed", "info", h.site, h.c, h.method+" "+h.npath+" (empty body: executed, not leaked)", h.t, h.trusted)
 			continue
 		}
-		spa := false
-		if d, ok := dominant[h.site]; ok && spaSites[h.site] && h.size != "-" {
-			x, _ := strconv.Atoi(h.size)
-			y, _ := strconv.Atoi(d)
-			spa = abs(x-y) <= spaTol
-		}
+		spa := spaSites[h.site] && h.size != "-" && near(h.site, h.size)
 		if spa || (h.size != "-" && dominant[h.site] == h.size) {
 			fallback.add(h.site, 1)
 		} else {

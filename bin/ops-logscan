@@ -283,8 +283,10 @@ def analyse(now=None):
         if size.isdigit() and int(size) < PHP_EMPTY and CONFIG_PHP.fullmatch(raw):
             add("sensitive-php-executed", "info", site, c, f"{method} {npath} (empty body: executed, not leaked)", t, tr)
             continue
-        spa = site in SPA_SITES and site in dominant and size != "-" \
-            and abs(int(size) - int(dominant[site])) <= SPA_TOLERANCE
+        # declared SPA sites: the operator vouches for the fallback, so any size seen for
+        # "/" (even once) counts, within the tolerance
+        spa = site in SPA_SITES and size.isdigit() and any(
+            s.isdigit() and abs(int(size) - int(s)) <= SPA_TOLERANCE for s in home_size[site])
         if spa or (size != "-" and dominant.get(site) == size):
             fallback[site] += 1
         else:
