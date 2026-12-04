@@ -1,0 +1,12 @@
+# Actions are pinned by commit SHA (no moving tags): Dependabot proposes the updates as PRs,
+# keeping the "# vX.Y.Z" comment in sync, so pins do not go stale.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly

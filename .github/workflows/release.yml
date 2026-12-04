@@ -10,19 +10,19 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           # always the latest stable Go: the stdlib is linked into the binaries, and an old
           # minor stops getting security fixes (v0.1.6 was built with 1.24.13)
           go-version: stable
           check-latest: true
       - name: govulncheck (no release with known vulnerabilities)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - run: make build
       # provenance: `gh attestation verify build/ops-linux-arm64 --repo MartoEporedia/agent-ops`
       - id: attest
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: build/*-linux-*
       # the attestation bundle as a release asset: install.sh verifies it offline

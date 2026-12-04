@@ -9,7 +9,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bats jq shellcheck python3-pytest
       - name: shellcheck
@@ -18,7 +18,7 @@ jobs:
         run: python3 -m py_compile bin/ops-watch bin/ops-logscan bin/ops-secrets lib/secrets/backends.py harness/render.py
       - name: bats (shell implementation)
         run: bats tests/
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           # always the latest stable Go: the stdlib is linked into the binaries, and an old
           # minor stops getting security fixes (v0.1.6 was built with 1.24.13)
@@ -27,7 +27,7 @@ jobs:
       - name: go vet, go test
         run: go vet ./... && go test ./...
       - name: govulncheck (stdlib and modules)
-        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: bats (Go implementation of ops)
         run: make test-bin && OPS_BIN=$PWD/build/ops-test bats tests/ops.bats tests/auto.bats
       - name: pytest (Go implementation of ops-logscan)
@@ -40,9 +40,9 @@ jobs:
   secrets:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
