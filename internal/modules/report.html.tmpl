@@ -32,7 +32,7 @@ h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
 h2 { font-size: 1.25rem; margin: 2rem 0 .75rem; padding-bottom: .25rem; border-bottom: 1px solid var(--line); }
 .meta, .muted { color: var(--muted); }
 a { color: var(--link); }
-a:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+a:focus-visible, summary:focus-visible, pre:focus-visible, .table-wrap:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 1rem; top: 1rem; background: var(--bg); padding: .5rem; z-index: 1; }
 nav ul { list-style: none; padding: 0; margin: 1rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
@@ -105,6 +105,8 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
       <li><a href="#summary">Summary</a></li>
       {{if .History}}<li><a href="#history">History</a></li>{{end}}
       <li><a href="#fix-first">Fix first</a></li>
+      {{if .Upgrades}}<li><a href="#upgrades">Upgrades</a></li>{{end}}
+      {{if .Waiting}}<li><a href="#waiting">Waiting for a fix</a></li>{{end}}
       <li><a href="#targets">By target</a></li>
       {{if .HasPrev}}<li><a href="#resolved">Resolved</a></li>{{end}}
       <li><a href="#coverage">Coverage</a></li>
@@ -132,10 +134,12 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
     <div><dt>With a fix available</dt><dd>{{.Fixable}}</dd></div>
     {{if .HasPrev}}<div><dt>New since the previous scan</dt><dd>{{.New}}</dd></div>
     <div><dt>Resolved since the previous scan</dt><dd>{{len .Resolved}}</dd></div>{{end}}
+    <div><dt>Without a fix</dt><dd>{{.NoFix}}</dd></div>
     <div><dt>Accepted risks</dt><dd>{{.Accepted}}</dd></div>
+    {{if .BuildOnly}}<div><dt>In build-only packages</dt><dd>{{.BuildOnly}}</dd></div>{{end}}
     <div><dt>Targets with findings</dt><dd>{{len .Targets}}</dd></div>
   </dl>
-  <p class="muted">Only HIGH and CRITICAL findings are collected. Accepted risks are listed but not counted.</p>
+  <p class="muted">Only HIGH and CRITICAL findings are collected. Accepted risks, and findings in build-only packages (kernel headers, <code>-dev</code> packages, compilers: they rarely run in a container), are listed under their target but not counted. Known exploited ones always count.</p>
 </section>
 
 {{with .History}}
@@ -181,7 +185,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
   </div>
   <details>
     <summary>History as a table</summary>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="History table">
     <table>
       <caption>One row per scan, newest first</caption>
       <thead><tr><th scope="col">Scan</th><th scope="col">Critical</th><th scope="col">High</th><th scope="col">KEV</th><th scope="col">With a fix</th><th scope="col">New</th><th scope="col">Resolved</th><th scope="col">Accepted</th><th scope="col">Not scanned</th></tr></thead>
@@ -197,7 +201,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
 <section aria-labelledby="fix-first">
   <h2 id="fix-first">Fix first</h2>
   {{if .Top}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Fix first table">
   <table>
     <caption>Known exploited vulnerabilities, then critical ones with a fix available</caption>
     <thead><tr><th scope="col">Vulnerability</th><th scope="col">Severity</th><th scope="col">Package</th><th scope="col">Fixed in</th><th scope="col">Where</th><th scope="col">Title</th></tr></thead>
@@ -216,6 +220,48 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
   {{else}}<p>Nothing known to be exploited, and no critical finding with a fix.</p>{{end}}
 </section>
 
+{{if .Upgrades}}
+<section aria-labelledby="upgrades">
+  <h2 id="upgrades">Upgrades that close the most</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Upgrades table">
+  <table>
+    <caption>Each row is one package upgrade and every counted finding it closes{{if .MoreUpgrades}}; {{.MoreUpgrades}} more upgrades not shown{{end}}</caption>
+    <thead><tr><th scope="col">Package</th><th scope="col">Upgrade to</th><th scope="col">Closes</th><th scope="col">Where</th><th scope="col">How</th></tr></thead>
+    <tbody>
+    {{range .Upgrades}}<tr>
+      <td><code>{{.Pkg}}</code>{{with .Type}} <span class="muted">{{.}}</span>{{end}}</td>
+      <td><code>{{.Fixed}}</code></td>
+      <td>{{.Findings}}{{if .Critical}}, <span class="badge sev-CRITICAL">{{.Critical}} critical</span>{{end}}{{if .KEV}} <span class="badge kev">{{.KEV}} KEV</span>{{end}}</td>
+      <td>{{range $i, $t := .Targets}}{{if $i}}<br>{{end}}<span class="mono">{{$t}}</span>{{end}}</td>
+      <td>{{.Action}}</td>
+    </tr>
+    {{end}}</tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+
+{{if .Waiting}}
+<section aria-labelledby="waiting">
+  <h2 id="waiting">Waiting for a fix</h2>
+  <p class="muted">{{.NoFix}} findings have no fixed version yet. Nothing to upgrade: they go away when the distribution or the project ships a fix (then they move to the table above), or by changing the package or the base image.</p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Waiting for a fix table">
+  <table>
+    <caption>Packages with the most findings without a fix{{if .MoreWaiting}}; {{.MoreWaiting}} more packages not shown{{end}}</caption>
+    <thead><tr><th scope="col">Package</th><th scope="col">Findings</th><th scope="col">Vendor won't fix or deferred</th><th scope="col">Where</th></tr></thead>
+    <tbody>
+    {{range .Waiting}}<tr>
+      <td><code>{{.Pkg}}</code>{{with .Type}} <span class="muted">{{.}}</span>{{end}}</td>
+      <td>{{.Findings}}{{if .Critical}}, <span class="badge sev-CRITICAL">{{.Critical}} critical</span>{{end}}</td>
+      <td>{{.NotPlanned}}</td>
+      <td>{{len .Targets}} target{{if gt (len .Targets) 1}}s{{end}}: {{range $i, $t := .Targets}}{{if $i}}, {{end}}<span class="mono">{{$t}}</span>{{end}}</td>
+    </tr>
+    {{end}}</tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+
 <section aria-labelledby="targets">
   <h2 id="targets">By target</h2>
   {{if not .Targets}}<p>No HIGH or CRITICAL findings.</p>{{end}}
@@ -227,7 +273,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
       {{with .Spark}}<svg width="96" height="24" viewBox="0 0 96 24" role="img" aria-label="{{.Label}}"><title>{{.Label}}</title><path class="line" d="{{.Path}}"/><circle class="marker" cx="{{.Last.X}}" cy="{{.Last.Y}}" r="4"/></svg>{{end}}
       <span>{{.Critical}} critical, {{.High}} high, {{.Fixable}} with a fix{{if .KEV}}, <span class="badge kev">{{.KEV}} KEV</span>{{end}}{{if .New}}, <span class="badge new">{{.New}} new</span>{{end}}</span>
     </summary>
-    <div class="table-wrap">
+    <div class="table-wrap" tabindex="0" role="region" aria-label="Findings in {{.Name}}">
     <table>
       <caption>Findings in {{.Name}}</caption>
       <thead><tr><th scope="col">Severity</th><th scope="col">Vulnerability</th><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">Fixed in</th><th scope="col">Notes</th><th scope="col">Title</th></tr></thead>
@@ -235,10 +281,10 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
       {{range .Findings}}<tr>
         <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
         <td>{{template "id" .ID}}</td>
-        <td><code>{{.Pkg}}</code></td>
+        <td><code>{{.Pkg}}</code>{{with .BinList}}<br><span class="muted">{{.}}</span>{{end}}</td>
         <td><code>{{.Installed}}</code></td>
         <td><code>{{if .Fixed}}{{.Fixed}}{{else}}no fix yet{{end}}</code></td>
-        <td>{{if .KEV}}<span class="badge kev">KEV</span> {{end}}{{if .New}}<span class="badge new">new</span> {{end}}{{with .Accepted}}<span class="badge acc">accepted {{.}}</span>{{end}}</td>
+        <td>{{if .KEV}}<span class="badge kev">KEV</span> {{end}}{{if .New}}<span class="badge new">new</span> {{end}}{{with .Accepted}}<span class="badge acc">accepted {{.}}</span>{{end}}{{if .BuildOnly}}<span class="badge acc">build-only</span> {{end}}{{with .StatusNote}}<span class="badge acc">{{.}}</span>{{end}}</td>
         <td class="title">{{.Title}}</td>
       </tr>
       {{end}}</tbody>
@@ -252,7 +298,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
 <section aria-labelledby="resolved">
   <h2 id="resolved">Resolved since the previous scan</h2>
   {{if .Resolved}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Resolved table">
   <table>
     <caption>In the previous scan, not in this one</caption>
     <thead><tr><th scope="col">Target</th><th scope="col">Vulnerability</th><th scope="col">Severity</th><th scope="col">Package</th><th scope="col">Was</th></tr></thead>
@@ -268,7 +314,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
 <section aria-labelledby="coverage">
   <h2 id="coverage">Coverage</h2>
   {{if .Coverage}}
-  <div class="table-wrap">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Coverage table">
   <table>
     <caption>What the last scan covered</caption>
     <thead><tr><th scope="col">Status</th><th scope="col">Target</th><th scope="col">Detail</th></tr></thead>
@@ -283,7 +329,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
 {{with .Inventory}}
 <section aria-labelledby="inventory">
   <h2 id="inventory">Inventory</h2>
-  <pre>{{.}}</pre>
+  <pre tabindex="0" aria-labelledby="inventory">{{.}}</pre>
 </section>
 {{end}}
 </main>

@@ -144,6 +144,7 @@ CONF
   run bash "$REPO/bin/ops-scan"
   ! grep -q "trivy image" "$STUB_LOG" || false
   grep -q "trivy sbom .*$D2.cdx.json" "$STUB_LOG"
+  grep -q -- "trivy sbom .*--list-all-pkgs" "$STUB_LOG"   # source packages for grouping
   [ ! -e "$T/var/sbom/$(printf 9%.0s {1..64}).cdx.json" ]
   grep -q "CVE-2222" "$T/var/reports/cve.jsonl"
 }

@@ -53,7 +53,7 @@ NICE="nice -n 19"; command -v ionice >/dev/null && NICE="$NICE ionice -c3"
 # are carried over (below) so a failed scan never looks like fixed CVEs
 scan_host() {
   rm -f "$TMP/host.json"
-  $NICE trivy rootfs --quiet --timeout "$1" --scanners vuln --severity HIGH,CRITICAL --format json \
+  $NICE trivy rootfs --quiet --timeout "$1" --scanners vuln --list-all-pkgs --severity HIGH,CRITICAL --format json \
     --skip-dirs "$OPS_SCAN_HOST_SKIP" --output "$TMP/host.json" / 2>"$TMP/host.err"
 }
 host_t=$OPS_SCAN_HOST_TIMEOUT
@@ -65,7 +65,7 @@ fi
 # 2. running images, by ID
 : > "$TMP/images.jsonl"; : > "$TMP/coverage.txt"; : > "$TMP/images.err"; : > "$TMP/stale.jsonl"
 scan_image() {  # $1 image id, $2 timeout → JSON on stdout, stderr in $TMP/img.err
-  $NICE trivy image --quiet --timeout "$2" --scanners vuln --severity HIGH,CRITICAL \
+  $NICE trivy image --quiet --timeout "$2" --scanners vuln --list-all-pkgs --severity HIGH,CRITICAL \
     --skip-dirs "$OPS_SCAN_IMAGE_SKIP" --format json "$1" 2>"$TMP/img.err"
 }
 : > "$TMP/running.txt"
@@ -152,7 +152,7 @@ if target registries; then
     if [[ ! -s "$sbom" ]] || [[ -z "$(find "$sbom" -mtime -"$OPS_SCAN_SBOM_DAYS" 2>/dev/null)" ]]; then
       if sbom_for "$ref" 15m || sbom_for "$ref" 30m; then mv "$TMP/sbom.json" "$sbom"; fi
     fi
-    if [[ -s "$sbom" ]] && $NICE trivy sbom --quiet --timeout 15m --scanners vuln --severity HIGH,CRITICAL \
+    if [[ -s "$sbom" ]] && $NICE trivy sbom --quiet --timeout 15m --scanners vuln --list-all-pkgs --severity HIGH,CRITICAL \
          --format json "$sbom" > "$TMP/img.json" 2>"$TMP/img.err"; then
       jq -c --arg img "$label" --arg src "registry:$src" '{image: $img, src: $src, results: .Results}' "$TMP/img.json" >> "$TMP/reg.jsonl"
       printf 'ok\t%s\n' "$label" >> "$TMP/coverage.txt"
@@ -223,17 +223,20 @@ else
 fi
 
 # 3. summaries: CVE, package, installed, fixed, severity, where. No paths under /home.
-jq -c '.Results[]? | .Target as $t | .Vulnerabilities[]? |
+# class: os-pkgs or lang-pkgs, type: debian, alpine, python-pkg, gomod... (what the fix is);
+# srcpkg: the source package (ffmpeg for libavcodec59...: one CVE, one fix, many binaries),
+# from --list-all-pkgs; status: the vendor's (affected, fixed, will_not_fix, fix_deferred...)
+jq -c '.Results[]? | .Target as $t | (.Class // "") as $c | (.Type // "") as $y | ((.Packages // []) | map({key: (.Identifier.UID // ""), value: (.SrcName // .Name)}) | from_entries) as $sp | .Vulnerabilities[]? |
   {where: "host:\($t)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
-   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120])}' \
+   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120]), class: $c, type: $y, srcpkg: ($sp[.PkgIdentifier.UID // ""] // .PkgName), status: (.Status // "")}' \
   "$TMP/host.json" > "$TMP/findings.jsonl" 2>/dev/null
-jq -c '.image as $i | .results[]? | .Vulnerabilities[]? |
+jq -c '.image as $i | .results[]? | (.Class // "") as $c | (.Type // "") as $y | ((.Packages // []) | map({key: (.Identifier.UID // ""), value: (.SrcName // .Name)}) | from_entries) as $sp | .Vulnerabilities[]? |
   {where: "image:\($i)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
-   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120])}' \
+   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120]), class: $c, type: $y, srcpkg: ($sp[.PkgIdentifier.UID // ""] // .PkgName), status: (.Status // "")}' \
   "$TMP/images.jsonl" >> "$TMP/findings.jsonl" 2>/dev/null
-jq -c '.image as $i | .src as $s | .results[]? | .Vulnerabilities[]? |
+jq -c '.image as $i | .src as $s | .results[]? | (.Class // "") as $c | (.Type // "") as $y | ((.Packages // []) | map({key: (.Identifier.UID // ""), value: (.SrcName // .Name)}) | from_entries) as $sp | .Vulnerabilities[]? |
   {where: "image:\($i)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
-   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120]), src: $s}' \
+   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120]), class: $c, type: $y, srcpkg: ($sp[.PkgIdentifier.UID // ""] // .PkgName), status: (.Status // ""), src: $s}' \
   "$TMP/reg.jsonl" >> "$TMP/findings.jsonl" 2>/dev/null
 cat "$TMP/stale.jsonl" >> "$TMP/findings.jsonl"
 # the previous scan stays next to the new one: `ops html` shows what is new and what was fixed

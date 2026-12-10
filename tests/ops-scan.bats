@@ -115,3 +115,26 @@ STUB
   run bash "$REPO/bin/ops-scan"
   [ "$(cat "$T/reports/history.jsonl")" = '{"t":"old"}' ]
 }
+
+@test "findings carry class, type, vendor status and the source package of the binary" {
+  cat > "$T/bin/trivy" <<'STUB'
+#!/bin/bash
+echo "trivy $*" >> "$STUB_LOG"
+case "$*" in
+  *rootfs*) out=$(sed -n 's/.*--output \([^ ]*\).*/\1/p' <<<"$*"); echo '{"Results":[]}' > "$out" ;;
+  *sha256:aaa*) echo '{"Results":[{"Target":"app (debian 13.8)","Class":"os-pkgs","Type":"debian",
+      "Packages":[{"Name":"libavcodec59","SrcName":"ffmpeg","Identifier":{"UID":"u1"}},{"Name":"zlib1g","Identifier":{"UID":"u2"}}],
+      "Vulnerabilities":[
+        {"VulnerabilityID":"CVE-A","PkgName":"libavcodec59","PkgIdentifier":{"UID":"u1"},"InstalledVersion":"1","Severity":"HIGH","Status":"will_not_fix"},
+        {"VulnerabilityID":"CVE-B","PkgName":"zlib1g","PkgIdentifier":{"UID":"u2"},"InstalledVersion":"1","FixedVersion":"2","Severity":"CRITICAL","Status":"fixed"},
+        {"VulnerabilityID":"CVE-C","PkgName":"orphan","InstalledVersion":"1","Severity":"HIGH"}]}]}' ;;
+  *) exit 1 ;;
+esac
+STUB
+  run bash "$REPO/bin/ops-scan"
+  grep -q -- "trivy image .*--list-all-pkgs" "$STUB_LOG"
+  grep -q -- "trivy rootfs .*--list-all-pkgs" "$STUB_LOG"
+  grep -q '"id":"CVE-A","pkg":"libavcodec59".*"class":"os-pkgs","type":"debian","srcpkg":"ffmpeg","status":"will_not_fix"' "$T/reports/cve.jsonl"
+  grep -q '"id":"CVE-B","pkg":"zlib1g".*"srcpkg":"zlib1g","status":"fixed"' "$T/reports/cve.jsonl"
+  grep -q '"id":"CVE-C","pkg":"orphan".*"srcpkg":"orphan","status":""' "$T/reports/cve.jsonl"
+}
