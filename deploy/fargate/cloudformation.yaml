@@ -15,6 +15,8 @@ Metadata:
         Parameters: [ScheduleExpression, ScheduleTimezone, ImageTag, Architecture, Cpu, Memory, EphemeralStorageGiB]
       - Label: { default: Notifications }
         Parameters: [NotifyKind, NotifySecretArn, NotifyPrefix]
+      - Label: { default: Dependency-Track (optional) }
+        Parameters: [DtrackUrl, DtrackKeySecretArn]
 
 Parameters:
   VpcId:
@@ -99,13 +101,27 @@ Parameters:
   NotifyPrefix:
     Type: String
     Default: "[registry-scan]"
+  DtrackUrl:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/-]*)?)?$"
+    Description: >-
+      Dependency-Track API server (https, port 443: the task may only reach 443), e.g.
+      https://dtrack.example.com. Empty = no upload
+  DtrackKeySecretArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Secrets Manager secret (plain text) with a Dependency-Track API key: BOM_UPLOAD, plus
+      PROJECT_CREATION_UPLOAD to create the projects
 
 Conditions:
   HasGhcrToken: !Not [!Equals [!Ref GhcrTokenSecretArn, ""]]
   HasNotify: !And [!Not [!Equals [!Ref NotifyKind, ""]], !Not [!Equals [!Ref NotifySecretArn, ""]]]
   IsTelegram: !And [!Condition HasNotify, !Equals [!Ref NotifyKind, telegram]]
   IsWebhook: !And [!Condition HasNotify, !Equals [!Ref NotifyKind, webhook]]
-  HasSecrets: !Or [!Condition HasGhcrToken, !Condition HasNotify]
+  HasDtrack: !And [!Not [!Equals [!Ref DtrackUrl, ""]], !Not [!Equals [!Ref DtrackKeySecretArn, ""]]]
+  HasSecrets: !Or [!Condition HasGhcrToken, !Condition HasNotify, !Condition HasDtrack]
 
 Resources:
   ImageRepository:
@@ -197,6 +213,7 @@ Resources:
                   Resource:
                     - !If [HasGhcrToken, !Ref GhcrTokenSecretArn, !Ref AWS::NoValue]
                     - !If [HasNotify, !Ref NotifySecretArn, !Ref AWS::NoValue]
+                    - !If [HasDtrack, !Ref DtrackKeySecretArn, !Ref AWS::NoValue]
           - !Ref AWS::NoValue
 
   TaskRole:
@@ -284,8 +301,10 @@ Resources:
             - { Name: OPS_SCAN_GHCR_OWNERS, Value: !Ref GhcrOwners }
             - { Name: OPS_NOTIFY_PREFIX, Value: !Ref NotifyPrefix }
             - !If [HasNotify, { Name: OPS_NOTIFY_KIND, Value: !Ref NotifyKind }, !Ref AWS::NoValue]
+            - !If [HasDtrack, { Name: OPS_DTRACK_URL, Value: !Ref DtrackUrl }, !Ref AWS::NoValue]
           Secrets:
             - !If [HasGhcrToken, { Name: OPS_GHCR_TOKEN, ValueFrom: !Ref GhcrTokenSecretArn }, !Ref AWS::NoValue]
+            - !If [HasDtrack, { Name: OPS_DTRACK_KEY, ValueFrom: !Ref DtrackKeySecretArn }, !Ref AWS::NoValue]
             - !If [IsTelegram, { Name: TELEGRAM_BOT_TOKEN, ValueFrom: !Sub "${NotifySecretArn}:TELEGRAM_BOT_TOKEN::" }, !Ref AWS::NoValue]
             - !If [IsTelegram, { Name: TELEGRAM_CHAT_ID, ValueFrom: !Sub "${NotifySecretArn}:TELEGRAM_CHAT_ID::" }, !Ref AWS::NoValue]
             - !If [IsWebhook, { Name: OPS_WEBHOOK_URL, ValueFrom: !Sub "${NotifySecretArn}:OPS_WEBHOOK_URL::" }, !Ref AWS::NoValue]

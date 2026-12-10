@@ -33,6 +33,10 @@ if [[ -n "${OPS_GHCR_TOKEN:-}" ]]; then
   printf '%s\n' "$OPS_GHCR_TOKEN" > "$ETC/ghcr.token"
   export OPS_SCAN_GHCR_TOKEN_FILE="${OPS_SCAN_GHCR_TOKEN_FILE:-$ETC/ghcr.token}"
 fi
+if [[ -n "${OPS_DTRACK_KEY:-}" ]]; then
+  printf '%s\n' "$OPS_DTRACK_KEY" > "$ETC/dtrack.key"
+  export OPS_DTRACK_KEY_FILE="${OPS_DTRACK_KEY_FILE:-$ETC/dtrack.key}"
+fi
 notify=0
 if [[ -n "${OPS_NOTIFY_KIND:-}" ]]; then
   : > "$ETC/notify.env"
@@ -42,7 +46,7 @@ if [[ -n "${OPS_NOTIFY_KIND:-}" ]]; then
   done
   notify=1
 fi
-unset OPS_GHCR_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID OPS_WEBHOOK_URL
+unset OPS_GHCR_TOKEN OPS_DTRACK_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID OPS_WEBHOOK_URL
 
 # 1. ops.conf: defaults first, the task's OPS_* variables after (the last assignment wins
 # for both bash and ops' parser). Values are data: quotes and newlines are refused.
@@ -88,10 +92,11 @@ ops scan-errors || true
 summary() {
   local r="$STATE/reports"
   local ok err
-  ok=$(awk -F'\t' '$1 == "ok" && $2 !~ /^registry:/' "$r/coverage.txt" 2>/dev/null | wc -l | tr -d ' ')
+  ok=$(awk -F'\t' '$1 == "ok" && $2 !~ /^(registry|export):/' "$r/coverage.txt" 2>/dev/null | wc -l | tr -d ' ')
   err=$(grep -c '^ERROR' "$r/coverage.txt" 2>/dev/null) || true
   echo "registry scan $(date -u +%F): ${ok:-0} images ok, ${err:-0} errors"
   { grep '^ERROR' "$r/coverage.txt" 2>/dev/null || true; } | cut -f2,3 | sed 's/^/NOT SCANNED /' | head -10
+  { grep '^WARN' "$r/coverage.txt" 2>/dev/null || true; } | cut -f2,3 | sed 's/^/WARNING /' | head -10
   [[ -s "$r/cve.jsonl" ]] || { echo "no HIGH/CRITICAL findings"; return; }
   # per image: critical, high, with a fix, in the CISA KEV catalog
   jq -rs --rawfile kev <(cat "$r/kev.txt" 2>/dev/null || true) '
@@ -105,7 +110,7 @@ summary() {
     | sort_by(-.c, -.h)
     | .[] | "\(.w): \(.c) critical, \(.h) high, \(.f) with a fix"
             + (if (.k | length) > 0 then ", KEV: \(.k | join(" "))" else "" end)' "$r/cve.jsonl" | head -30
-  if [[ -n "$URI" ]]; then echo "reports: $URI/reports/$(date -u +%F)/"; fi
+  if [[ -n "$URI" ]]; then echo "reports: $URI/reports/$(date -u +%F)/ (report.html: the whole scan as one page)"; fi
 }
 summary | tee "$STATE/summary.txt"
 if (( notify )); then

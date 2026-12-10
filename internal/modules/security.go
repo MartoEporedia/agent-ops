@@ -36,6 +36,12 @@ func Security(o *Ops) {
 	o.Register(Command{Name: "inventory", Class: Read, Args: None, Help: "software the scanners miss (kernel, packages, listening)", Run: func(o *Ops, _ []string) error {
 		return catOr(o, o.Reports+"/inventory.txt", "no scan yet")
 	}})
+	o.Register(Command{Name: "html", Class: Read, Args: None, Help: "the last scan as a self-contained HTML page, on stdout", Run: func(o *Ops, _ []string) error {
+		return renderReport(o, o.Out, time.Now())
+	}})
+	o.Register(Command{Name: "scan-summary", Class: Read, Args: None, Help: "the last scan as one JSON line (ops-scan appends it to history.jsonl)", Run: func(o *Ops, _ []string) error {
+		return scanSummary(o)
+	}})
 	o.Register(Command{Name: "upstream", Class: Read, Args: Req, Help: "<image>: newest registry tags of a running image", Run: upstream})
 }
 

@@ -19,6 +19,8 @@ STUB
 cat "$OPS_REPORTS/cve.jsonl" > "$STUB_DIR/seen-before-scan" 2>/dev/null
 printf 'scan: now\nok\tregistry:ecr\t2 images\nok\tacct.dkr.ecr/api:1\n' > "$OPS_REPORTS/coverage.txt"
 [[ -n "${NO_ERRORS:-}" ]] || printf 'ERROR\tacct.dkr.ecr/big:2\ttimeout\n' >> "$OPS_REPORTS/coverage.txt"
+[[ -n "${DTRACK_WARN:-}" ]] && printf 'WARN\texport:dtrack\t0 uploaded, 0 unchanged, 1 failed: 401\n' >> "$OPS_REPORTS/coverage.txt"
+[[ -n "${DTRACK_WARN:-}" ]] || printf 'ok\texport:dtrack\t1 uploaded, 0 unchanged\n' >> "$OPS_REPORTS/coverage.txt"
 printf '%s\n' '{"where":"image:acct.dkr.ecr/api:1","id":"CVE-1","pkg":"a","installed":"1","fixed":"2","severity":"CRITICAL","title":""}' \
   '{"where":"image:acct.dkr.ecr/api:1","id":"CVE-2","pkg":"b","installed":"1","fixed":"","severity":"HIGH","title":""}' > "$OPS_REPORTS/cve.jsonl"
 echo CVE-1 > "$OPS_REPORTS/kev.txt"
@@ -48,12 +50,16 @@ STUB
 }
 
 @test "secrets become root-only files and never reach ops-scan's environment" {
-  OPS_GHCR_TOKEN=ghp_SECRET OPS_NOTIFY_KIND=telegram TELEGRAM_BOT_TOKEN=bot:SECRET TELEGRAM_CHAT_ID=42 \
+  OPS_GHCR_TOKEN=ghp_SECRET OPS_DTRACK_KEY=odt_SECRET OPS_DTRACK_URL=https://dtrack.test OPS_NOTIFY_KIND=telegram TELEGRAM_BOT_TOKEN=bot:SECRET TELEGRAM_CHAT_ID=42 \
     run "$REPO/deploy/fargate/ops-scan-task"
   [ "$status" -eq 0 ]
   [ "$(cat "$T/etc/ghcr.token")" = ghp_SECRET ]
   [ "$(stat -c %a "$T/etc/ghcr.token")" = 600 ]
   grep -qx "OPS_SCAN_GHCR_TOKEN_FILE='$T/etc/ghcr.token'" "$T/etc/ops.conf"
+  [ "$(cat "$T/etc/dtrack.key")" = odt_SECRET ]
+  [ "$(stat -c %a "$T/etc/dtrack.key")" = 600 ]
+  grep -qx "OPS_DTRACK_KEY_FILE='$T/etc/dtrack.key'" "$T/etc/ops.conf"
+  grep -qx "OPS_DTRACK_URL='https://dtrack.test'" "$T/etc/ops.conf"
   grep -qx "TELEGRAM_BOT_TOKEN='bot:SECRET'" "$T/etc/notify.env"
   ! grep -q SECRET "$STUB_LOG" || false
   ! grep -q SECRET "$T/etc/ops.conf" || false
@@ -105,4 +111,11 @@ STUB
 @test "a bad state URI is refused" {
   OPS_TASK_STATE_URI='s3://Bad_Bucket/x;y' run "$REPO/deploy/fargate/ops-scan-task"
   [ "$status" -eq 2 ]
+}
+
+@test "a failed Dependency-Track upload is a warning in the summary, not an image" {
+  DTRACK_WARN=1 OPS_NOTIFY_KIND=webhook OPS_WEBHOOK_URL=https://example.invalid/h run "$REPO/deploy/fargate/ops-scan-task"
+  [ "$status" -eq 0 ]
+  grep -q "1 images ok, 1 errors" "$T/notified"
+  grep -q "WARNING export:dtrack" "$T/notified"
 }

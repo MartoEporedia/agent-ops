@@ -60,9 +60,17 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   sockets, sudoers and key fingerprints, system file integrity
 - `ops cve [CRITICAL|HIGH] [all]` — last nightly scan with CISA KEV and accepted risks;
   `ops scan-errors`, `ops inventory`, `ops upstream <image>` (newest registry tags)
+- `ops html` — the last scan as **one self-contained HTML page**: what to fix first (KEV,
+  critical with a fix), findings per host/container/registry image, what is new and what was
+  fixed since the previous scan, coverage, and the **history**: critical, high and KEV over
+  time, new vs resolved per scan, a sparkline per target (SVG drawn by `ops`, from the
+  `history.jsonl` that `ops-scan` appends to through `ops scan-summary`). No scripts, no external resources, a CSP that
+  forbids both; WCAG AA in light and dark mode. `ops-scan` writes it as `report.html` next to
+  the other reports (`ssh host sudo ops html > report.html` to look at it)
 - registry scanning: the newest tagged images of **Amazon ECR, GitHub Container Registry and
   OCI Container Registry**, pulled by digest without a docker daemon, one SBOM per digest
-  rescanned every night; runs without a host too (ECS Fargate, OCI container instances)
+  rescanned every night; runs without a host too (ECS Fargate, OCI container instances);
+  optionally each SBOM goes to **Dependency-Track**
   ([docs/registries.md](docs/registries.md))
 - `ops env-check|env-keys|env-diff|env-set|env-unset` — env files kept in **OCI Vault, AWS
   Secrets Manager / Parameter Store, Google Secret Manager or Azure Key Vault**

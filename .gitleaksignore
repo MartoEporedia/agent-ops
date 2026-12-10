@@ -1,0 +1,2 @@
+# fake Dependency-Track key in a test, already replaced by a low-entropy one (commit after 1b68c81)
+1b68c81129942569d0effd98a459dce44d776d9a:tests/ops-scan-registries.bats:generic-api-key:250

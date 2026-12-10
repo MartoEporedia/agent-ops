@@ -70,6 +70,19 @@ aws secretsmanager create-secret --name registry-scan/ghcr --secret-string 'ghp_
 # then: NotifyKind=telegram NotifySecretArn=<arn>  Registries="ecr ghcr" GhcrOwners=orgs/my-org GhcrTokenSecretArn=<arn>
 ```
 
+### Dependency-Track (optional)
+
+Every SBOM is also uploaded to a Dependency-Track server, once per SBOM (see
+[docs/registries.md](../../docs/registries.md#dependency-track-optional)). The task can only
+reach port 443, so the API server must be on `https://` at 443, reachable from the subnets.
+
+```sh
+aws secretsmanager create-secret --name registry-scan/dtrack --secret-string 'odt_...'  # BOM_UPLOAD + PROJECT_CREATION_UPLOAD
+# then: DtrackUrl=https://dtrack.example.com DtrackKeySecretArn=<arn>
+```
+
+A failed upload shows as `WARNING export:dtrack ...` in the summary; the scan is unaffected.
+
 ### What to scan
 
 - `EcrRepositories` narrows the IAM policy (e.g. `prod/*`). Set `RegistryInclude` to match
@@ -88,8 +101,12 @@ host.
 - **Summary**, notified and at the end of the log:
   `<image>: 3 critical, 6 high, 9 with a fix, KEV: CVE-...`, plus `NOT SCANNED` lines for
   anything that could not be listed or pulled.
+- **The whole scan as one page**: `s3://<bucket>/scan/reports/<date>/report.html` (fix
+  first, per image, new and fixed since the previous night, coverage, history: the state
+  keeps `history.jsonl`, one line per night, about a year). It is a static page
+  without scripts: `aws s3 cp` it, or share it with `aws s3 presign` (the link expires).
 - **Full list**: `ops cve` in the log, and `cve.jsonl`, `coverage.txt` and `inventory.txt`
-  under `s3://<bucket>/scan/reports/<date>/`. This is also what an agent (the daily
+  in the same folder. This is also what an agent (the daily
   report, or an LLM on Bedrock) should read.
 
 If the state cannot be read from S3, the task scans nothing and **fails**: a scan without
@@ -115,7 +132,7 @@ aws cloudformation delete-stack --region $REGION --stack-name $STACK
 
 - `tests/ops-scan-task.bats`: config from the environment, quote refusal, secrets out of
   the environment, state in and out of S3, no scan without state, summary with and without
-  coverage errors.
+  coverage errors, Dependency-Track warnings.
 - A real deployment in eu-west-1 (December 2026): the stack is created cleanly, the task
   scans ECR with its role (an ARM64-only index included), the second night reuses the
   SBOMs, and replaces the one of a superseded tag.

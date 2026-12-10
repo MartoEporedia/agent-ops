@@ -37,6 +37,8 @@ case "\$*" in
       {"name":"sha256:$D4","created_at":"2026-12-09T00:00:00Z","metadata":{"container":{"tags":["2.0"]}}},
       {"name":"sha256:$D2","created_at":"2026-10-01T00:00:00Z","metadata":{"container":{"tags":["1.0"]}}},
       {"name":"sha256:$D1","created_at":"2026-11-01T00:00:00Z","metadata":{"container":{"tags":[]}}}]' ;;
+  *"https://dtrack.test/api/v1/bom") [[ -e "$T/dtrack-fail" ]] && { echo "curl: (22) The requested URL returned error: 401" >&2; exit 22; }
+     echo '{"token":"t"}' ;;
   *) exit 22 ;;
 esac
 STUB
@@ -229,4 +231,50 @@ CONF
   grep -qP '^ERROR\tregistry:ecr\tOPS_SCAN_ECR_REGION' "$T/var/reports/coverage.txt"
   grep -qP '^ERROR\tregistry:ocir\tOPS_SCAN_OCIR_HOST' "$T/var/reports/coverage.txt"
   grep -qP '^ERROR\tregistry:ghcr\tOPS_SCAN_GHCR_OWNERS' "$T/var/reports/coverage.txt"
+}
+
+dtrack_conf() {
+  printf 'OPS_SCAN_REGISTRIES=ecr\nOPS_DTRACK_URL=%s\nOPS_DTRACK_KEY_FILE=%s\n' "${1:-https://dtrack.test/}" "$T/dtrack.key" >> "$OPS_CONF"
+  echo "odt_aaaaaaaaaaaa" > "$T/dtrack.key"; chmod 600 "$T/dtrack.key"
+}
+
+@test "dependency-track: each SBOM uploaded once as host/repo + tag, the key only in a header file" {
+  dtrack_conf
+  run bash "$REPO/bin/ops-scan"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'api/v1/bom' "$STUB_LOG")" -eq 2 ]
+  grep -q -- "--form-string projectName=$ECR/api --form-string projectVersion=latest .*bom=@$T/var/sbom/$D2.cdx.json" "$STUB_LOG"
+  grep -q -- "--form-string projectName=$ECR/tools/old --form-string projectVersion=x " "$STUB_LOG"
+  grep -q -- "--form-string autoCreate=true" "$STUB_LOG"
+  ! grep -q odt_aaaa "$STUB_LOG" || false
+  grep -qx "X-Api-Key: odt_aaaaaaaaaaaa" "$T/curl-headers"
+  grep -q $'^ok\texport:dtrack\t2 uploaded, 0 unchanged$' "$T/var/reports/coverage.txt"
+  : > "$STUB_LOG"
+  run bash "$REPO/bin/ops-scan"
+  ! grep -q 'api/v1/bom' "$STUB_LOG" || false
+  grep -q $'^ok\texport:dtrack\t0 uploaded, 2 unchanged$' "$T/var/reports/coverage.txt"
+}
+
+@test "dependency-track: a failed upload is a warning, keeps the findings, and is retried" {
+  dtrack_conf; touch "$T/dtrack-fail"
+  run bash "$REPO/bin/ops-scan"
+  [ "$status" -eq 0 ]
+  grep -q $'^WARN\texport:dtrack\t0 uploaded, 0 unchanged, 2 failed: curl: (22) The requested URL returned error: 401' "$T/var/reports/coverage.txt"
+  ! grep -q '^ERROR' "$T/var/reports/coverage.txt" || false
+  grep -q "\"where\":\"image:$ECR/api:latest\"" "$T/var/reports/cve.jsonl"
+  grep -q "export:dtrack" "$T/var/reports/scan-errors.txt"
+  rm "$T/dtrack-fail"
+  run bash "$REPO/bin/ops-scan"
+  grep -q $'^ok\texport:dtrack\t2 uploaded, 0 unchanged$' "$T/var/reports/coverage.txt"
+}
+
+@test "dependency-track: plain http to a remote host and a missing key upload nothing" {
+  dtrack_conf http://dtrack.example.com
+  run bash "$REPO/bin/ops-scan"
+  ! grep -q 'api/v1/bom' "$STUB_LOG" || false
+  grep -q $'^WARN\texport:dtrack\tOPS_DTRACK_URL must be https' "$T/var/reports/coverage.txt"
+  echo "OPS_DTRACK_URL=https://dtrack.test" >> "$OPS_CONF"; rm "$T/dtrack.key"
+  run bash "$REPO/bin/ops-scan"
+  ! grep -q 'api/v1/bom' "$STUB_LOG" || false
+  grep -q $'^WARN\texport:dtrack\tno API key in ' "$T/var/reports/coverage.txt"
 }

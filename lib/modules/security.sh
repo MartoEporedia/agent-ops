@@ -99,7 +99,12 @@ ops_upstream() {
   esac
 }
 
+ops_html() { echo "ops html needs the Go implementation of ops (OPS_IMPL=go)" >&2; return 2; }
+ops_scan_summary() { echo "ops scan-summary needs the Go implementation of ops (OPS_IMPL=go)" >&2; return 2; }
+
 cmd cve         read opt ops_cve         "[CRITICAL|HIGH] [all]: last nightly scan, KEV, accepted risks"
 cmd scan-errors read none ops_scan_errors "coverage and trivy errors of the last scan"
 cmd inventory   read none ops_inventory   "software the scanners miss (kernel, packages, listening)"
+cmd html        read none ops_html       "the last scan as a self-contained HTML page, on stdout"
+cmd scan-summary read none ops_scan_summary "the last scan as one JSON line (ops-scan appends it to history.jsonl)"
 cmd upstream    read req ops_upstream    "<image>: newest registry tags of a running image"
