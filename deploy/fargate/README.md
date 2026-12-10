@@ -41,11 +41,19 @@ aws cloudformation deploy --region $REGION --stack-name $STACK \
   --template-file deploy/fargate/cloudformation.yaml --capabilities CAPABILITY_IAM \
   --parameter-overrides VpcId=vpc-... SubnetIds=subnet-a,subnet-b ImageTag=v1
 
-# 2. the scanner image, from the repository root (ARM64 by default: --platform must match)
+# 2. the scanner image into the stack's ECR repository: the released one, verified, or
+#    your own build (below). ARM64 by default: the platform must match Architecture.
 REPO=$(aws cloudformation describe-stacks --region $REGION --stack-name $STACK \
   --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)
 aws ecr get-login-password --region $REGION | docker login -u AWS --password-stdin ${REPO%%/*}
-docker buildx build --platform linux/arm64 -f deploy/fargate/Dockerfile -t $REPO:v1 --push .
+V=v0.2.0   # an agent-ops release
+cosign verify ghcr.io/martoeporedia/agent-ops-scanner:$V \
+  --certificate-identity-regexp '^https://github.com/MartoEporedia/agent-ops/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+docker pull --platform linux/arm64 ghcr.io/martoeporedia/agent-ops-scanner:$V
+docker tag ghcr.io/martoeporedia/agent-ops-scanner:$V $REPO:v1 && docker push $REPO:v1
+#    or build it yourself, from the repository root (WITH_OCI=1 adds the OCI CLI):
+#    docker buildx build --platform linux/arm64 -f deploy/fargate/Dockerfile -t $REPO:v1 --push .
 
 # 3. a first run now, instead of waiting for the night
 aws ecs run-task --region $REGION --cluster <Cluster output> --launch-type FARGATE \
@@ -54,8 +62,9 @@ aws ecs run-task --region $REGION --cluster <Cluster output> --launch-type FARGA
 aws logs tail /ecs/$STACK --region $REGION --follow
 ```
 
-Tags are immutable: to update the scanner, build with a new tag and redeploy with
-`ImageTag=v2`.
+Tags are immutable: to update the scanner, push it with a new tag and redeploy with
+`ImageTag=v2`. The released image has an SBOM and a provenance attestation as well
+(`gh attestation verify oci://ghcr.io/martoeporedia/agent-ops-scanner:$V --repo MartoEporedia/agent-ops`).
 
 ### Notifications and GHCR (optional)
 
