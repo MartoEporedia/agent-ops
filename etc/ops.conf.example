@@ -84,6 +84,9 @@ OPS_AUTO_ACTIONS=""
 # OPS_SCAN_OCIR_COMPARTMENT=ocid1.compartment.oc1..xxxx
 # OPS_SCAN_OCIR_HOST=fra.ocir.io
 # OPS_SCAN_OCIR_AUTH=instance_principal
+# report: build-only OS packages (kernel headers, -dev, compilers) are listed but not counted;
+# a regex on the binary package name replaces the default, "none" counts everything
+# OPS_CVE_BUILD_ONLY=none
 # Dependency-Track (optional): every registry SBOM uploaded once, as project host/repo + tag
 # OPS_DTRACK_URL=https://dtrack.example.com
 # OPS_DTRACK_KEY_FILE=/etc/ops/dtrack.key   # API key with BOM_UPLOAD + PROJECT_CREATION_UPLOAD, root-only

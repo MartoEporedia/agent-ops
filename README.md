@@ -62,7 +62,10 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   `ops scan-errors`, `ops inventory`, `ops upstream <image>` (newest registry tags)
 - `ops html` — the last scan as **one self-contained HTML page**: what to fix first (KEV,
   critical with a fix), findings per host/container/registry image, what is new and what was
-  fixed since the previous scan, coverage, and the **history**: critical, high and KEV over
+  fixed since the previous scan, **which upgrade closes the most** and what is still waiting
+  for a fix (one finding per vulnerability and source package: ffmpeg's seven libraries are
+  one; build-only packages such as kernel headers and compilers are listed, not counted),
+  coverage, and the **history**: critical, high and KEV over
   time, new vs resolved per scan, a sparkline per target (SVG drawn by `ops`, from the
   `history.jsonl` that `ops-scan` appends to through `ops scan-summary`). No scripts, no external resources, a CSP that
   forbids both; WCAG AA in light and dark mode. `ops-scan` writes it as `report.html` next to
