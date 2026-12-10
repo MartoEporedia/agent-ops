@@ -272,7 +272,7 @@ func buildReport(o *Ops, now time.Time) (reportData, bool) {
 	if b, err := os.ReadFile(o.Reports + "/coverage.txt"); err == nil {
 		for _, l := range strings.Split(string(b), "\n") {
 			p := strings.SplitN(l, "\t", 3)
-			if len(p) < 2 || (p[0] != "ok" && p[0] != "ERROR") {
+			if len(p) < 2 || (p[0] != "ok" && p[0] != "ERROR" && p[0] != "WARN") { // WARN: an export failed, the scan did not
 				continue
 			}
 			c := rCoverage{Status: p[0], Target: p[1]}

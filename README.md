@@ -69,7 +69,8 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   the other reports (`ssh host sudo ops html > report.html` to look at it)
 - registry scanning: the newest tagged images of **Amazon ECR, GitHub Container Registry and
   OCI Container Registry**, pulled by digest without a docker daemon, one SBOM per digest
-  rescanned every night; runs without a host too (ECS Fargate, OCI container instances)
+  rescanned every night; runs without a host too (ECS Fargate, OCI container instances);
+  optionally each SBOM goes to **Dependency-Track**
   ([docs/registries.md](docs/registries.md))
 - `ops env-check|env-keys|env-diff|env-set|env-unset` — env files kept in **OCI Vault, AWS
   Secrets Manager / Parameter Store, Google Secret Manager or Azure Key Vault**

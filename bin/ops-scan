@@ -14,6 +14,9 @@
 #   an image is downloaded again only when it changes (or its SBOM is OPS_SCAN_SBOM_DAYS old).
 #   Registry credentials live in a per-run docker config (0600, deleted on exit), one entry
 #   per registry host: they never reach argv, the environment, or another registry.
+# - Dependency-Track (opt-in, OPS_DTRACK_URL): every registry SBOM is uploaded as project
+#   host/repo, version tag, once per SBOM; the API key is read from a root-only file
+#   and sent from a header file, never on argv
 # - CISA KEV catalog, kept from the last good download on failure
 # - inventory + scan hooks of the enabled modules (lib/scan/<module>.sh)
 set -uo pipefail
@@ -33,6 +36,8 @@ OPS_SCAN_REGISTRY_INCLUDE=""     # regex on host/repository; empty = all
 OPS_SCAN_REGISTRY_EXCLUDE=""
 OPS_SCAN_REGISTRY_PLATFORM=""    # e.g. linux/amd64 for multi-arch images; empty = trivy's default
 OPS_SCAN_SBOM_DAYS=30
+OPS_DTRACK_URL=""                # e.g. https://dtrack.example.com (the API server)
+OPS_DTRACK_KEY_FILE=/etc/ops/dtrack.key
 # shellcheck source=/dev/null
 [[ -r "$OPS_CONF" ]] && . "$OPS_CONF"
 OUT="$OPS_REPORTS"
@@ -110,7 +115,7 @@ sbom_for() {  # $1 ref, $2 timeout
   if [[ "$p" == linux/arm64 ]]; then p=linux/amd64; else p=linux/arm64; fi
   scan_sbom "$1" "$2" "$p"
 }
-: > "$TMP/reg-images.tsv"; : > "$TMP/reg-auth.tsv"; : > "$TMP/reg.jsonl"
+: > "$TMP/reg-images.tsv"; : > "$TMP/reg-auth.tsv"; : > "$TMP/reg.jsonl"; : > "$TMP/dtrack.tsv"
 if target registries; then
   [[ "$OPS_SCAN_REGISTRY_LATEST" =~ ^[1-9][0-9]?$ ]] || OPS_SCAN_REGISTRY_LATEST=1
   [[ "$OPS_SCAN_SBOM_DAYS" =~ ^[1-9][0-9]{0,3}$ ]] || OPS_SCAN_SBOM_DAYS=30
@@ -151,6 +156,7 @@ if target registries; then
          --format json "$sbom" > "$TMP/img.json" 2>"$TMP/img.err"; then
       jq -c --arg img "$label" --arg src "registry:$src" '{image: $img, src: $src, results: .Results}' "$TMP/img.json" >> "$TMP/reg.jsonl"
       printf 'ok\t%s\n' "$label" >> "$TMP/coverage.txt"
+      printf '%s\t%s\n' "$sbom" "$label" >> "$TMP/dtrack.tsv"
     else
       err=$(one_line "$TMP/img.err")
       printf 'ERROR\t%s\t%s\n' "$label" "${err:-trivy failed without a message}" >> "$TMP/coverage.txt"
@@ -165,6 +171,47 @@ if target registries; then
   done
 fi
 rm -rf "$TMP/docker"
+
+# 2c. Dependency-Track: only SBOMs it has not received (a new digest, or an SBOM regenerated
+# after OPS_SCAN_SBOM_DAYS); dtrack.sent remembers them. A failed upload is retried the next
+# night and shows as WARN in the coverage: it never hides a finding of this scan.
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -c1-64; }
+dtrack_upload() {
+  local url="${OPS_DTRACK_URL%/}" key sent="$OPS_SCAN_SBOM_DIR/dtrack.sent" up=0 had=0 failed=0 err=""
+  local sbom label name ver sum
+  [[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ \
+     || "$url" =~ ^http://(localhost|127\.0\.0\.1|[A-Za-z0-9-]+)(:[0-9]+)?(/[A-Za-z0-9._~/-]*)?$ ]] \
+    || { echo "OPS_DTRACK_URL must be https:// (http:// only to localhost or a single-label host)"; return 1; }
+  key=$(head -n 1 "$OPS_DTRACK_KEY_FILE" 2>/dev/null | tr -d '\r\n')
+  [[ "$key" =~ ^[A-Za-z0-9_-]{8,}$ ]] || { echo "no API key in $OPS_DTRACK_KEY_FILE"; return 1; }
+  printf 'X-Api-Key: %s\n' "$key" > "$TMP/dtrack.hdr"; key=""
+  touch "$sent"; : > "$TMP/dtrack.sent"
+  while IFS=$'\t' read -r sbom label; do
+    sum="$(sha256 "$sbom")"$'\t'"$label"
+    if grep -qxF "$sum" "$sent"; then had=$((had + 1)); echo "$sum" >> "$TMP/dtrack.sent"; continue; fi
+    if [[ "$label" =~ ^(.+/[^/:]+):([^/:]+)$ ]]; then name="${BASH_REMATCH[1]}"; ver="${BASH_REMATCH[2]}"
+    else name="$label"; ver="sha256:$(basename "$sbom" .cdx.json | cut -c1-12)"; fi
+    if curl -fsS --max-time 300 -o /dev/null -H @"$TMP/dtrack.hdr" \
+         --form-string autoCreate=true --form-string isLatest=true \
+         --form-string "projectName=$name" --form-string "projectVersion=$ver" \
+         -F "bom=@$sbom;type=application/json" "$url/api/v1/bom" >/dev/null 2>"$TMP/dtrack.err"; then
+      up=$((up + 1)); echo "$sum" >> "$TMP/dtrack.sent"
+    else
+      failed=$((failed + 1)); err=$(one_line "$TMP/dtrack.err")
+    fi
+  done < "$TMP/dtrack.tsv"
+  rm -f "$TMP/dtrack.hdr"
+  mv "$TMP/dtrack.sent" "$sent"   # SBOMs no longer scanned drop out of the list
+  if [[ $failed -gt 0 ]]; then echo "$up uploaded, $had unchanged, $failed failed: ${err:-no message}"; return 1; fi
+  echo "$up uploaded, $had unchanged"
+}
+if [[ -n "$OPS_DTRACK_URL" ]] && target registries; then
+  if msg=$(dtrack_upload); then printf 'ok\texport:dtrack\t%s\n' "$msg" >> "$TMP/coverage.txt"
+  else
+    printf 'WARN\texport:dtrack\t%s\n' "$msg" >> "$TMP/coverage.txt"
+    { echo "== export:dtrack"; echo "$msg"; } >> "$TMP/images.err"
+  fi
+fi
 
 if ! target host; then :
 elif [[ -s "$TMP/host.json" ]]; then printf 'ok\thost\n' >> "$TMP/coverage.txt"

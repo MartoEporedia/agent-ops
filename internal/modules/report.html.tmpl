@@ -57,6 +57,7 @@ td.mono, li .mono { overflow-wrap: anywhere; } /* long image names may wrap; the
 .kev { background: var(--kev); }
 .okb { background: var(--ok); }
 .errb { background: var(--err); }
+.warnb { background: var(--new-bg); color: var(--new-fg); border: 1px solid currentColor; }
 .new { background: var(--new-bg); color: var(--new-fg); border: 1px solid currentColor; }
 .acc { background: var(--panel); color: var(--fg); border: 1px solid var(--line); }
 details { border: 1px solid var(--line); border-radius: 6px; margin: .5rem 0; }
@@ -272,7 +273,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
     <caption>What the last scan covered</caption>
     <thead><tr><th scope="col">Status</th><th scope="col">Target</th><th scope="col">Detail</th></tr></thead>
     <tbody>
-    {{range .Coverage}}<tr><td>{{if eq .Status "ok"}}<span class="badge okb">ok</span>{{else}}<span class="badge errb">error</span>{{end}}</td><td class="mono">{{.Target}}</td><td>{{.Detail}}</td></tr>
+    {{range .Coverage}}<tr><td>{{if eq .Status "ok"}}<span class="badge okb">ok</span>{{else if eq .Status "WARN"}}<span class="badge warnb">warning</span>{{else}}<span class="badge errb">error</span>{{end}}</td><td class="mono">{{.Target}}</td><td>{{.Detail}}</td></tr>
     {{end}}</tbody>
   </table>
   </div>

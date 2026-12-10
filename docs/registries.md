@@ -131,6 +131,31 @@ Allow dynamic-group agent-ops-scan to read repos in compartment <name>
 registry for a short-lived token for the same principal
 (`https://<host>/20180419/docker/token`) and logs in as `BEARER_TOKEN`.
 
+## Dependency-Track (optional)
+
+[Dependency-Track](https://dependencytrack.org) keeps an inventory of components and checks
+it again whenever a new advisory comes out, without scanning the image again. `ops-scan`
+already has a CycloneDX SBOM for every registry image, so it can feed it:
+
+```sh
+# /etc/ops/ops.conf
+OPS_DTRACK_URL=https://dtrack.example.com      # the API server
+OPS_DTRACK_KEY_FILE=/etc/ops/dtrack.key        # default; root-only, one line
+```
+
+- Every SBOM becomes project `host/repo`, version `tag` (`autoCreate`, `isLatest` on creation)
+  through `POST /api/v1/bom`. The API key needs **BOM_UPLOAD**, plus
+  **PROJECT_CREATION_UPLOAD** to create the projects.
+- An SBOM is sent **once**: `dtrack.sent` in the SBOM directory remembers the SBOM hash and
+  label; a new digest, or an SBOM regenerated after `OPS_SCAN_SBOM_DAYS`, is sent again.
+- The key is read from the file and passed to curl as a **header file**, never on the command
+  line. `https://` is required; `http://` only to `localhost` or a single-label host (a
+  container network).
+- A failed upload is a `WARN export:dtrack` line in the coverage (and in the Fargate summary),
+  never an image "not scanned": the findings of the night are unaffected, and the upload is
+  retried the next night.
+- Only registry images: running containers and the host have no SBOM in the cache.
+
 ## Running it on Fargate
 
 `deploy/fargate/` has everything needed: the scanner image, an entrypoint that keeps the state
@@ -158,7 +183,8 @@ findings and proposes the fixes.
 `tests/ops-scan-registries.bats` runs `ops-scan` against stub `aws`, `curl`, `oci` and
 `trivy`. It covers listing and labels for each backend, include/exclude, credentials
 (per host, never in argv, removed after the run), the SBOM cache and its expiry, and
-carry-over on listing and pull failures. The stubs reproduce the JSON shapes of the real
+carry-over on listing and pull failures, and the Dependency-Track upload (once per SBOM,
+key only in a header file, failures as warnings, retried). The stubs reproduce the JSON shapes of the real
 APIs, so they cannot catch a change in the real services.
 
 Checked against real services (December 2026, trivy 0.76.2):
@@ -168,6 +194,11 @@ Checked against real services (December 2026, trivy 0.76.2):
   `trivy image` scan of the same digest (58 of 58). The second night reused the SBOM
   without pulling again. An arm64-only image is what showed the need for the platform
   fallback above.
+- **Dependency-Track 4.14.8** (local, December 2026): `ops-scan` with a real trivy SBOM and
+  the real curl, four nights. The project `host/repo` was created with version `v1`; the
+  second night sent nothing; a new tag created `v2`, marked latest, with all 16 components;
+  a wrong key gave `WARN ... 401` and the scan went on. Not yet against a server reached
+  over https from Fargate.
 - **ECR**, from a Fargate task with its task role (deploy/fargate, eu-west-1): two
   repositories listed, an ARM64-only index included, SBOMs reused on the second run.
 - **OCIR**: not yet checked against the real service. The token endpoint and the

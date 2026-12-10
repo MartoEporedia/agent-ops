@@ -122,3 +122,18 @@ func TestHistoryGeometry(t *testing.T) {
 		t.Error("a zero column draws nothing")
 	}
 }
+
+func TestReportExportWarningIsNotAScanError(t *testing.T) {
+	o := reportOps(t, map[string]string{
+		"cve.jsonl":    fCrit + "\n",
+		"coverage.txt": "scan: x\nok\tregistry:ecr\t1 images\nWARN\texport:dtrack\t0 uploaded, 0 unchanged, 1 failed: 401\n",
+	})
+	d, _ := buildReport(o, time.Now())
+	if len(d.NotScanned) != 0 || len(d.Coverage) != 2 {
+		t.Fatalf("not scanned %v, coverage %v", d.NotScanned, d.Coverage)
+	}
+	out := render(t, o)
+	if !strings.Contains(out, `<span class="badge warnb">warning</span></td><td class="mono">export:dtrack</td>`) || strings.Contains(out, `id="not-scanned"`) {
+		t.Fatal("an export warning shows in coverage, never as an image not scanned")
+	}
+}
