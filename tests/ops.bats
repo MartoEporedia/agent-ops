@@ -33,7 +33,7 @@ setup() { setup_ops; }
   run "$OPS" logs nope
   [ "$status" -eq 2 ]
   [[ "$output" == *"invalid or unknown container"* ]]
-  ! grep -q "docker logs" "$STUB_LOG"
+  ! grep -q "docker logs" "$STUB_LOG" || false
 }
 
 @test "shell metacharacters in a container name are refused" {
@@ -53,7 +53,7 @@ setup() { setup_ops; }
   SUDO_USER=agent run "$T/ops-sudo" restart web-1
   [ "$status" -eq 3 ]
   [[ "$output" == *"read-only profile"* ]]
-  ! grep -q "docker restart" "$STUB_LOG"
+  ! grep -q "docker restart" "$STUB_LOG" || false
 }
 
 @test "read-only profile still allows read commands" {
@@ -147,7 +147,7 @@ STUB
   [ "$status" -eq 2 ]
   run bash -c "echo v | '$OPS' env-set app GOOD extra"
   [ "$status" -eq 2 ]
-  ! grep -q helper "$STUB_LOG"
+  ! grep -q helper "$STUB_LOG" || false
   run "$OPS" env-keys app
   grep -q "helper keys -- app" "$STUB_LOG"
 }

@@ -61,7 +61,7 @@ STUB
 @test "module scan hooks run only for enabled modules" {
   printf 'echo hook-ran >> "$OUT/inventory.txt"\n' > "$T/lib/scan/demo.sh"
   run bash "$REPO/bin/ops-scan"
-  ! grep -q hook-ran "$T/reports/inventory.txt"
+  ! grep -q hook-ran "$T/reports/inventory.txt" || false
   echo 'OPS_MODULES="docker demo"' >> "$OPS_CONF"
   run bash "$REPO/bin/ops-scan"
   grep -q hook-ran "$T/reports/inventory.txt"

@@ -63,3 +63,24 @@ OPS_AUTO_ACTIONS=""
 # at twice the time; if both fail, last night's host lines are kept and coverage says so)
 # OPS_SCAN_HOST_SKIP="/proc,/sys,/home,/var/lib/docker,/var/lib/containerd,/snap,/backup"
 # OPS_SCAN_HOST_TIMEOUT=30m
+
+# What ops-scan covers: host (trivy rootfs), images (running containers, by image ID),
+# registries (the newest tagged images of the registries below, pulled without a docker
+# daemon). Where there is no host to scan (ECS Fargate, OCI container instances):
+# OPS_SCAN_TARGETS=registries. Details, permissions and costs: docs/registries.md
+# OPS_SCAN_TARGETS="host images"
+# OPS_SCAN_REGISTRIES="ecr ghcr ocir"
+# OPS_SCAN_REGISTRY_LATEST=1            # newest tagged images per repository
+# OPS_SCAN_REGISTRY_INCLUDE=""          # regex on host/repository, e.g. "/(api|web)$"
+# OPS_SCAN_REGISTRY_EXCLUDE=""
+# OPS_SCAN_REGISTRY_PLATFORM=""         # e.g. linux/amd64 for multi-arch images
+# OPS_SCAN_SBOM_DAYS=30                 # an image is pulled again after this many days
+# ecr: credentials from the AWS default chain (task role, instance profile)
+# OPS_SCAN_ECR_REGION=eu-west-1
+# ghcr: token with read:packages in a root-only file, never in this file
+# OPS_SCAN_GHCR_OWNERS="orgs/your-org"
+# OPS_SCAN_GHCR_TOKEN_FILE=/etc/ops/ghcr.token
+# ocir: only inside OCI, with the instance (or resource) principal
+# OPS_SCAN_OCIR_COMPARTMENT=ocid1.compartment.oc1..xxxx
+# OPS_SCAN_OCIR_HOST=fra.ocir.io
+# OPS_SCAN_OCIR_AUTH=instance_principal

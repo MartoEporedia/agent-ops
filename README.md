@@ -60,6 +60,10 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   sockets, sudoers and key fingerprints, system file integrity
 - `ops cve [CRITICAL|HIGH] [all]` — last nightly scan with CISA KEV and accepted risks;
   `ops scan-errors`, `ops inventory`, `ops upstream <image>` (newest registry tags)
+- registry scanning: the newest tagged images of **Amazon ECR, GitHub Container Registry and
+  OCI Container Registry**, pulled by digest without a docker daemon, one SBOM per digest
+  rescanned every night; runs without a host too (ECS Fargate, OCI container instances)
+  ([docs/registries.md](docs/registries.md))
 - `ops env-check|env-keys|env-diff|env-set|env-unset` — env files kept in **OCI Vault, AWS
   Secrets Manager / Parameter Store, Google Secret Manager or Azure Key Vault**
   ([docs/secrets.md](docs/secrets.md))
