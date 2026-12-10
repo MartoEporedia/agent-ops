@@ -189,6 +189,8 @@ jq -c '.image as $i | .src as $s | .results[]? | .Vulnerabilities[]? |
    fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120]), src: $s}' \
   "$TMP/reg.jsonl" >> "$TMP/findings.jsonl" 2>/dev/null
 cat "$TMP/stale.jsonl" >> "$TMP/findings.jsonl"
+# the previous scan stays next to the new one: `ops html` shows what is new and what was fixed
+[[ -e "$OUT/cve.jsonl" ]] && cp "$OUT/cve.jsonl" "$OUT/cve.prev.jsonl"
 sort -u "$TMP/findings.jsonl" > "$OUT/cve.jsonl"
 { echo "scan: $(date -u +%FT%TZ)"; cat "$TMP/coverage.txt"; } > "$OUT/coverage.txt"
 cp "$TMP/images.err" "$OUT/scan-errors.txt"
@@ -222,5 +224,14 @@ for m in $OPS_MODULES; do
   # shellcheck source=/dev/null
   [[ "$m" =~ ^[a-z0-9-]+$ && -r "$OPS_LIB/scan/$m.sh" ]] && . "$OPS_LIB/scan/$m.sh"
 done
+
+# 5. HTML report (Go ops only: the shell version has no `ops html`). A failure keeps the
+# old page out of the way rather than showing it as current.
+OPS_HTML_BIN="${OPS_HTML_BIN:-/usr/local/sbin/ops}"
+rm -f "$OUT/report.html"
+if [[ -x "$OPS_HTML_BIN" ]] && OPS_CONF="$OPS_CONF" "$OPS_HTML_BIN" html > "$TMP/report.html" 2>/dev/null \
+   && [[ -s "$TMP/report.html" ]]; then
+  mv "$TMP/report.html" "$OUT/report.html"
+fi
 
 chmod 0600 "$OUT"/*

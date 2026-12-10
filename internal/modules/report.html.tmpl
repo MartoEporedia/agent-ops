@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Vulnerability report{{with .Host}} · {{.}}{{end}}{{with .Scan}} · {{.}}{{end}}</title>
+<style>
+:root {
+  --bg: #ffffff; --fg: #1f2328; --muted: #57606a; --line: #d0d7de; --panel: #f6f8fa;
+  --link: #0a4fb3; --focus: #0a4fb3;
+  --crit: #a40e26; --high: #953800; --kev: #5a2ca0; --ok: #1a6b32; --err: #a40e26;
+  --new-bg: #fff8c5; --new-fg: #4d2d00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --fg: #e6edf3; --muted: #9da7b3; --line: #30363d; --panel: #161b22;
+    --link: #79b8ff; --focus: #79b8ff;
+    --crit: #b62324; --high: #9e4a00; --kev: #6e40c9; --ok: #238636; --err: #b62324;
+    --new-bg: #3d2e00; --new-fg: #f2cc60;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header, main, footer { max-width: 1200px; margin: 0 auto; padding: 0 1rem; }
+header { padding-top: 1.5rem; }
+h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+h2 { font-size: 1.25rem; margin: 2rem 0 .75rem; padding-bottom: .25rem; border-bottom: 1px solid var(--line); }
+.meta, .muted { color: var(--muted); }
+a { color: var(--link); }
+a:focus-visible, summary:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 1rem; top: 1rem; background: var(--bg); padding: .5rem; z-index: 1; }
+nav ul { list-style: none; padding: 0; margin: 1rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .75rem; margin: 0; }
+.cards div { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
+.cards dt { color: var(--muted); font-size: .85rem; }
+.cards dd { margin: 0; font-size: 1.6rem; font-weight: 600; }
+.alert { border: 2px solid var(--err); border-radius: 6px; padding: .75rem 1rem; margin-top: 1.5rem; }
+.alert h2 { margin-top: 0; border: 0; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+caption { text-align: left; color: var(--muted); padding: .25rem 0; }
+th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--panel); font-weight: 600; }
+td.title { min-width: 16rem; }
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+td code, td span.mono { white-space: nowrap; } /* CVE-2022-48174, 1.36.1-r1, nginx:1.25-alpine: never split at a hyphen */
+td.mono, li .mono { overflow-wrap: anywhere; } /* long image names may wrap; the table scrolls otherwise */
+.badge { display: inline-block; padding: 0 .4rem; border-radius: 4px; font-size: .75rem; font-weight: 700; color: #fff; white-space: nowrap; }
+.sev-CRITICAL { background: var(--crit); }
+.sev-HIGH { background: var(--high); }
+.kev { background: var(--kev); }
+.okb { background: var(--ok); }
+.errb { background: var(--err); }
+.new { background: var(--new-bg); color: var(--new-fg); border: 1px solid currentColor; }
+.acc { background: var(--panel); color: var(--fg); border: 1px solid var(--line); }
+details { border: 1px solid var(--line); border-radius: 6px; margin: .5rem 0; }
+details[open] { padding-bottom: .5rem; }
+summary { cursor: pointer; padding: .5rem .75rem; display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; }
+summary .name { font-weight: 600; overflow-wrap: anywhere; }
+details > .table-wrap { padding: 0 .75rem; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; overflow-x: auto; font-size: .85rem; }
+footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the report</a>
+<header>
+  <h1>Vulnerability report</h1>
+  <p class="meta">
+    {{with .Host}}<span>{{.}}</span> · {{end}}scan {{if .Scan}}{{.Scan}}{{else}}unknown{{end}}
+    {{with .TrivyDB}} · vulnerability DB {{.}}{{end}}
+    {{if .KEVDate}} · CISA KEV {{.KEVDate}}{{else}} · CISA KEV catalog unavailable{{end}}
+  </p>
+  <nav aria-label="Sections">
+    <ul>
+      <li><a href="#summary">Summary</a></li>
+      <li><a href="#fix-first">Fix first</a></li>
+      <li><a href="#targets">By target</a></li>
+      {{if .HasPrev}}<li><a href="#resolved">Resolved</a></li>{{end}}
+      <li><a href="#coverage">Coverage</a></li>
+      {{if .Inventory}}<li><a href="#inventory">Inventory</a></li>{{end}}
+    </ul>
+  </nav>
+</header>
+<main id="main">
+{{if .NotScanned}}
+<section class="alert" aria-labelledby="not-scanned">
+  <h2 id="not-scanned">Not scanned in the last run</h2>
+  <p>Their findings below come from the previous scan: an error never looks like a fix.</p>
+  <ul>
+  {{range .NotScanned}}<li><span class="mono">{{.Target}}</span>{{with .Detail}}: {{.}}{{end}}</li>
+  {{end}}</ul>
+</section>
+{{end}}
+
+<section aria-labelledby="summary">
+  <h2 id="summary">Summary</h2>
+  <dl class="cards">
+    <div><dt>Critical</dt><dd>{{.Critical}}</dd></div>
+    <div><dt>High</dt><dd>{{.High}}</dd></div>
+    <div><dt>Known exploited (KEV)</dt><dd>{{.KEV}}</dd></div>
+    <div><dt>With a fix available</dt><dd>{{.Fixable}}</dd></div>
+    {{if .HasPrev}}<div><dt>New since the previous scan</dt><dd>{{.New}}</dd></div>
+    <div><dt>Resolved since the previous scan</dt><dd>{{len .Resolved}}</dd></div>{{end}}
+    <div><dt>Accepted risks</dt><dd>{{.Accepted}}</dd></div>
+    <div><dt>Targets with findings</dt><dd>{{len .Targets}}</dd></div>
+  </dl>
+  <p class="muted">Only HIGH and CRITICAL findings are collected. Accepted risks are listed but not counted.</p>
+</section>
+
+<section aria-labelledby="fix-first">
+  <h2 id="fix-first">Fix first</h2>
+  {{if .Top}}
+  <div class="table-wrap">
+  <table>
+    <caption>Known exploited vulnerabilities, then critical ones with a fix available</caption>
+    <thead><tr><th scope="col">Vulnerability</th><th scope="col">Severity</th><th scope="col">Package</th><th scope="col">Fixed in</th><th scope="col">Where</th><th scope="col">Title</th></tr></thead>
+    <tbody>
+    {{range .Top}}<tr>
+      <td>{{template "id" .ID}}{{if .KEV}} <span class="badge kev">KEV</span>{{end}}</td>
+      <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
+      <td>{{range $i, $p := .Pkgs}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}</td>
+      <td>{{if .Fixed}}{{range $i, $f := .Fixed}}{{if $i}}, {{end}}<code>{{$f}}</code>{{end}}{{else}}no fix yet{{end}}</td>
+      <td>{{range $i, $t := .Targets}}{{if $i}}<br>{{end}}<span class="mono">{{$t}}</span>{{end}}</td>
+      <td class="title">{{.Title}}</td>
+    </tr>
+    {{end}}</tbody>
+  </table>
+  </div>
+  {{else}}<p>Nothing known to be exploited, and no critical finding with a fix.</p>{{end}}
+</section>
+
+<section aria-labelledby="targets">
+  <h2 id="targets">By target</h2>
+  {{if not .Targets}}<p>No HIGH or CRITICAL findings.</p>{{end}}
+  {{range .Targets}}
+  <details{{if or .KEV .Critical}} open{{end}}>
+    <summary>
+      <span class="name">{{.Name}}</span>
+      <span class="muted">{{.Kind}}</span>
+      <span>{{.Critical}} critical, {{.High}} high, {{.Fixable}} with a fix{{if .KEV}}, <span class="badge kev">{{.KEV}} KEV</span>{{end}}{{if .New}}, <span class="badge new">{{.New}} new</span>{{end}}</span>
+    </summary>
+    <div class="table-wrap">
+    <table>
+      <caption>Findings in {{.Name}}</caption>
+      <thead><tr><th scope="col">Severity</th><th scope="col">Vulnerability</th><th scope="col">Package</th><th scope="col">Installed</th><th scope="col">Fixed in</th><th scope="col">Notes</th><th scope="col">Title</th></tr></thead>
+      <tbody>
+      {{range .Findings}}<tr>
+        <td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td>
+        <td>{{template "id" .ID}}</td>
+        <td><code>{{.Pkg}}</code></td>
+        <td><code>{{.Installed}}</code></td>
+        <td><code>{{if .Fixed}}{{.Fixed}}{{else}}no fix yet{{end}}</code></td>
+        <td>{{if .KEV}}<span class="badge kev">KEV</span> {{end}}{{if .New}}<span class="badge new">new</span> {{end}}{{with .Accepted}}<span class="badge acc">accepted {{.}}</span>{{end}}</td>
+        <td class="title">{{.Title}}</td>
+      </tr>
+      {{end}}</tbody>
+    </table>
+    </div>
+  </details>
+  {{end}}
+</section>
+
+{{if .HasPrev}}
+<section aria-labelledby="resolved">
+  <h2 id="resolved">Resolved since the previous scan</h2>
+  {{if .Resolved}}
+  <div class="table-wrap">
+  <table>
+    <caption>In the previous scan, not in this one</caption>
+    <thead><tr><th scope="col">Target</th><th scope="col">Vulnerability</th><th scope="col">Severity</th><th scope="col">Package</th><th scope="col">Was</th></tr></thead>
+    <tbody>
+    {{range .Resolved}}<tr><td class="mono">{{.Where}}</td><td>{{template "id" .ID}}</td><td><span class="badge sev-{{.Severity}}">{{.Severity}}</span></td><td><code>{{.Pkg}}</code></td><td><code>{{.Installed}}</code></td></tr>
+    {{end}}</tbody>
+  </table>
+  </div>
+  {{else}}<p>Nothing resolved.</p>{{end}}
+</section>
+{{end}}
+
+<section aria-labelledby="coverage">
+  <h2 id="coverage">Coverage</h2>
+  {{if .Coverage}}
+  <div class="table-wrap">
+  <table>
+    <caption>What the last scan covered</caption>
+    <thead><tr><th scope="col">Status</th><th scope="col">Target</th><th scope="col">Detail</th></tr></thead>
+    <tbody>
+    {{range .Coverage}}<tr><td>{{if eq .Status "ok"}}<span class="badge okb">ok</span>{{else}}<span class="badge errb">error</span>{{end}}</td><td class="mono">{{.Target}}</td><td>{{.Detail}}</td></tr>
+    {{end}}</tbody>
+  </table>
+  </div>
+  {{else}}<p>Coverage not recorded.</p>{{end}}
+</section>
+
+{{with .Inventory}}
+<section aria-labelledby="inventory">
+  <h2 id="inventory">Inventory</h2>
+  <pre>{{.}}</pre>
+</section>
+{{end}}
+</main>
+<footer>Generated {{.Generated}} by agent-ops (<code>ops html</code>). Static page: no scripts, no external resources.</footer>
+</body>
+</html>
+{{define "id"}}{{with advisory .}}<a href="{{.}}" rel="noreferrer noopener">{{end}}<code>{{.}}</code>{{if advisory .}}</a>{{end}}{{end}}

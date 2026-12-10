@@ -105,7 +105,7 @@ summary() {
     | sort_by(-.c, -.h)
     | .[] | "\(.w): \(.c) critical, \(.h) high, \(.f) with a fix"
             + (if (.k | length) > 0 then ", KEV: \(.k | join(" "))" else "" end)' "$r/cve.jsonl" | head -30
-  if [[ -n "$URI" ]]; then echo "reports: $URI/reports/$(date -u +%F)/"; fi
+  if [[ -n "$URI" ]]; then echo "reports: $URI/reports/$(date -u +%F)/ (report.html: the whole scan as one page)"; fi
 }
 summary | tee "$STATE/summary.txt"
 if (( notify )); then

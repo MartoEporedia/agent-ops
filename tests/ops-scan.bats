@@ -78,3 +78,22 @@ STUB
   grep -qP '^ERROR\thost\t.*deadline exceeded' "$T/reports/coverage.txt"
   grep -q CVE-HOST "$T/reports/cve.jsonl"
 }
+
+@test "the previous scan is kept for the diff and the HTML report is written" {
+  echo '{"where":"image:x","id":"CVE-PREV"}' > "$T/reports/cve.jsonl"
+  printf '#!/bin/bash\necho "html conf=$OPS_CONF args=$*" >> "$STUB_LOG"; [[ $1 == html ]] && echo "<html>report</html>"\n' > "$T/bin/fake-ops"
+  chmod +x "$T/bin/fake-ops"; echo "OPS_HTML_BIN=$T/bin/fake-ops" >> "$OPS_CONF"
+  run bash "$REPO/bin/ops-scan"
+  grep -q CVE-PREV "$T/reports/cve.prev.jsonl"
+  grep -q CVE-NEW "$T/reports/cve.jsonl"
+  grep -q "html conf=$OPS_CONF args=html" "$STUB_LOG"
+  grep -q "<html>report</html>" "$T/reports/report.html"
+}
+
+@test "a failing HTML report removes the old page instead of leaving it as current" {
+  echo old > "$T/reports/report.html"
+  printf '#!/bin/bash\nexit 1\n' > "$T/bin/fake-ops"; chmod +x "$T/bin/fake-ops"
+  echo "OPS_HTML_BIN=$T/bin/fake-ops" >> "$OPS_CONF"
+  run bash "$REPO/bin/ops-scan"
+  [ ! -e "$T/reports/report.html" ]
+}
