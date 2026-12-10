@@ -133,11 +133,10 @@ registry for a short-lived token for the same principal
 
 ## Running it on Fargate
 
-There is no host and no docker daemon on Fargate, so set `OPS_SCAN_TARGETS=registries` and
-run `ops-scan` as a **scheduled task** (EventBridge Scheduler → ECS RunTask) with the task
-role above. The container needs `trivy`, `jq`, `curl`, the AWS CLI (and the OCI CLI for
-ocir). Keep `/var/lib/ops` on a persistent volume (EFS), or the SBOM cache and the
-"keep last night's findings" safety net are lost at every run.
+`deploy/fargate/` has everything needed: the scanner image, an entrypoint that keeps the state
+in S3, and a CloudFormation stack (scheduled task, read-only roles, encrypted bucket). See
+[deploy/fargate/README.md](../deploy/fargate/README.md). The same image with `WITH_OCI=1` runs
+the ocir backend on an OCI container instance.
 
 ## Costs
 
@@ -169,6 +168,8 @@ Checked against real services (December 2026, trivy 0.76.2):
   `trivy image` scan of the same digest (58 of 58). The second night reused the SBOM
   without pulling again. An arm64-only image is what showed the need for the platform
   fallback above.
-- **ECR** and **OCIR**: not yet checked against the real services. The OCIR token
-  endpoint and the `BEARER_TOKEN` login are the least certain part: check them with
+- **ECR**, from a Fargate task with its task role (deploy/fargate, eu-west-1): two
+  repositories listed, an ARM64-only index included, SBOMs reused on the second run.
+- **OCIR**: not yet checked against the real service. The token endpoint and the
+  `BEARER_TOKEN` login are the least certain part: check them with
   `OPS_SCAN_TARGETS=registries OPS_SCAN_REGISTRIES=ocir` on an instance before relying on them.

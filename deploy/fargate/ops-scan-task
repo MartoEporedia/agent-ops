@@ -1,0 +1,114 @@
+#!/bin/bash
+# ops-scan-task: entrypoint of the agent-ops scanner container (ECS Fargate scheduled
+# task, OCI container instance). One run = one nightly scan:
+#
+#   1. /etc/ops/ops.conf from the OPS_* environment variables of the task definition
+#   2. secrets (GHCR token, notification credentials) from the environment into root-only
+#      files, then removed from the environment of everything that runs after
+#   3. state from OPS_TASK_STATE_URI (s3://bucket/prefix): last night's reports, the KEV
+#      list and the SBOM cache, without which a failed scan would look like a fix
+#   4. ops-scan
+#   5. state back, and a dated copy of the reports, to OPS_TASK_STATE_URI
+#   6. the full `ops cve` to the log, a per-image summary to ops-notify (if configured)
+#
+# Exit status: 0 also when some images could not be scanned (coverage.txt says which);
+# non-zero when the state cannot be read or written, so the run shows as failed in ECS.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+STATE="${OPS_TASK_STATE_DIR:-/var/lib/ops}"
+ETC="${OPS_TASK_ETC:-/etc/ops}"
+URI="${OPS_TASK_STATE_URI:-}"
+log() { printf 'ops-scan-task: %s\n' "$*" >&2; }
+
+[[ -z "$URI" || "$URI" =~ ^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9._/-]*)?$ ]] \
+  || { log "OPS_TASK_STATE_URI must be s3://bucket[/prefix]"; exit 2; }
+URI="${URI%/}"
+install -d -m 0711 "$ETC"
+install -d -m 0700 "$STATE" "$STATE/reports" "$STATE/sbom"
+
+# 2. secrets → files (single-quoted for ops-notify, which sources notify.env)
+quote_ok() { [[ "$2" != *"'"* && "$2" != *$'\n'* ]] || { log "$1: quotes and newlines are not allowed"; exit 2; }; }
+if [[ -n "${OPS_GHCR_TOKEN:-}" ]]; then
+  printf '%s\n' "$OPS_GHCR_TOKEN" > "$ETC/ghcr.token"
+  export OPS_SCAN_GHCR_TOKEN_FILE="${OPS_SCAN_GHCR_TOKEN_FILE:-$ETC/ghcr.token}"
+fi
+notify=0
+if [[ -n "${OPS_NOTIFY_KIND:-}" ]]; then
+  : > "$ETC/notify.env"
+  for k in OPS_NOTIFY_KIND OPS_NOTIFY_PREFIX TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID OPS_WEBHOOK_URL; do
+    [[ -n "${!k:-}" ]] || continue
+    quote_ok "$k" "${!k}"; printf "%s='%s'\n" "$k" "${!k}" >> "$ETC/notify.env"
+  done
+  notify=1
+fi
+unset OPS_GHCR_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID OPS_WEBHOOK_URL
+
+# 1. ops.conf: defaults first, the task's OPS_* variables after (the last assignment wins
+# for both bash and ops' parser). Values are data: quotes and newlines are refused.
+{
+  echo "OPS_REPORTS='$STATE/reports'"
+  echo "OPS_SCAN_SBOM_DIR='$STATE/sbom'"
+  echo "OPS_MODULES='security'"
+  echo "OPS_SCAN_TARGETS='registries'"
+  echo "OPS_ACCEPTED='$ETC/accepted-risks.tsv'"
+} > "$ETC/ops.conf"
+while read -r k; do
+  [[ "$k" =~ ^OPS_[A-Z0-9_]+$ ]] || continue
+  case "$k" in OPS_TASK_*|OPS_NOTIFY_*|OPS_CONF|OPS_LIB|OPS_REPORTS|OPS_SCAN_SBOM_DIR) continue ;; esac
+  quote_ok "$k" "${!k}"; printf "%s='%s'\n" "$k" "${!k}" >> "$ETC/ops.conf"
+done < <(compgen -e | sort)
+chmod 0644 "$ETC/ops.conf"
+export OPS_CONF="$ETC/ops.conf"
+
+# accepted risks (optional): OPS_TASK_ACCEPTED, the TSV inline (tabs and newlines kept)
+[[ -n "${OPS_TASK_ACCEPTED:-}" ]] && printf '%s\n' "$OPS_TASK_ACCEPTED" > "$ETC/accepted-risks.tsv"
+
+# 3. state in
+if [[ -n "$URI" ]]; then
+  aws s3 sync "$URI/state/" "$STATE/" --only-show-errors --no-progress \
+    || { log "cannot read the state from $URI/state/: not scanning (a scan without last night's findings could hide CVEs)"; exit 1; }
+fi
+
+# 4. scan
+ops-scan || log "ops-scan exited with $? (details in coverage.txt / scan-errors.txt)"
+
+# 5. state out, reports kept per day
+if [[ -n "$URI" ]]; then
+  day=$(date -u +%F)
+  aws s3 sync "$STATE/" "$URI/state/" --delete --only-show-errors --no-progress \
+    || { log "cannot write the state to $URI/state/"; exit 1; }
+  aws s3 sync "$STATE/reports/" "$URI/reports/$day/" --only-show-errors --no-progress \
+    || { log "cannot write the reports to $URI/reports/$day/"; exit 1; }
+fi
+
+# 6. report
+ops cve || true   # first 300 lines; the full list is cve.jsonl in the reports
+ops scan-errors || true
+summary() {
+  local r="$STATE/reports"
+  local ok err
+  ok=$(awk -F'\t' '$1 == "ok" && $2 !~ /^registry:/' "$r/coverage.txt" 2>/dev/null | wc -l | tr -d ' ')
+  err=$(grep -c '^ERROR' "$r/coverage.txt" 2>/dev/null) || true
+  echo "registry scan $(date -u +%F): ${ok:-0} images ok, ${err:-0} errors"
+  { grep '^ERROR' "$r/coverage.txt" 2>/dev/null || true; } | cut -f2,3 | sed 's/^/NOT SCANNED /' | head -10
+  [[ -s "$r/cve.jsonl" ]] || { echo "no HIGH/CRITICAL findings"; return; }
+  # per image: critical, high, with a fix, in the CISA KEV catalog
+  jq -rs --rawfile kev <(cat "$r/kev.txt" 2>/dev/null || true) '
+    ($kev | split("\n") | map(select(length > 0)) | map({(.): true}) | add // {}) as $k
+    | group_by(.where)
+    | map({w: (.[0].where | ltrimstr("image:")),
+           c: (map(select(.severity == "CRITICAL")) | length),
+           h: (map(select(.severity == "HIGH")) | length),
+           f: (map(select(.fixed != "")) | length),
+           k: (map(select($k[.id])) | map(.id) | unique)})
+    | sort_by(-.c, -.h)
+    | .[] | "\(.w): \(.c) critical, \(.h) high, \(.f) with a fix"
+            + (if (.k | length) > 0 then ", KEV: \(.k | join(" "))" else "" end)' "$r/cve.jsonl" | head -30
+  if [[ -n "$URI" ]]; then echo "reports: $URI/reports/$(date -u +%F)/"; fi
+}
+summary | tee "$STATE/summary.txt"
+if (( notify )); then
+  OPS_NOTIFY_ENV="$ETC/notify.env" ops-notify < "$STATE/summary.txt" || log "notification failed"
+fi
+exit 0

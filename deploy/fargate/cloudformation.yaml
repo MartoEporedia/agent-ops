@@ -1,0 +1,354 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  agent-ops scanner: a nightly ECS Fargate task that scans the newest tagged images of ECR
+  (and optionally GHCR) for HIGH/CRITICAL CVEs, keeps its state and dated reports in S3 and
+  sends a per-image summary. Read-only on the registries. See deploy/fargate/README.md.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Network }
+        Parameters: [VpcId, SubnetIds, AssignPublicIp]
+      - Label: { default: What to scan }
+        Parameters: [Registries, EcrRepositories, RegistryInclude, RegistryExclude, RegistryLatest, GhcrOwners, GhcrTokenSecretArn]
+      - Label: { default: When and how }
+        Parameters: [ScheduleExpression, ScheduleTimezone, ImageTag, Architecture, Cpu, Memory, EphemeralStorageGiB]
+      - Label: { default: Notifications }
+        Parameters: [NotifyKind, NotifySecretArn, NotifyPrefix]
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: >-
+      Subnets for the task. Private subnets need a NAT gateway or VPC endpoints (ecr.api,
+      ecr.dkr, S3 gateway, logs); public subnets need AssignPublicIp=ENABLED.
+  AssignPublicIp:
+    Type: String
+    AllowedValues: [ENABLED, DISABLED]
+    Default: DISABLED
+  Registries:
+    Type: String
+    Default: ecr
+    AllowedValues: [ecr, ghcr, "ecr ghcr"]
+  EcrRepositories:
+    Type: String
+    Default: "*"
+    Description: Repository names the task may read (IAM resource pattern, e.g. "prod/*")
+    AllowedPattern: "^[a-z0-9*][a-z0-9._/*-]*$"
+  RegistryInclude:
+    Type: String
+    Default: ""
+    Description: Regex on host/repository; empty = all
+  RegistryExclude:
+    Type: String
+    Default: ""
+  RegistryLatest:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    MaxValue: 99
+    Description: Newest tagged images scanned per repository
+  GhcrOwners:
+    Type: String
+    Default: ""
+    Description: GitHub API path of each owner, e.g. "orgs/my-org users/me"
+  GhcrTokenSecretArn:
+    Type: String
+    Default: ""
+    Description: Secrets Manager secret (plain text) with a read:packages token
+  ScheduleExpression:
+    Type: String
+    Default: cron(40 3 * * ? *)
+  ScheduleTimezone:
+    Type: String
+    Default: Europe/Rome
+  ImageTag:
+    Type: String
+    Default: v1
+    Description: Tag of the scanner image in the repository this stack creates
+  Architecture:
+    Type: String
+    AllowedValues: [ARM64, X86_64]
+    Default: ARM64
+  Cpu:
+    Type: String
+    AllowedValues: ["512", "1024", "2048", "4096"]
+    Default: "1024"
+  Memory:
+    Type: String
+    Default: "2048"
+    Description: MiB, compatible with Cpu (1024 CPU → 2048-8192)
+  EphemeralStorageGiB:
+    Type: Number
+    Default: 40
+    MinValue: 21
+    MaxValue: 200
+    Description: Room for the trivy DB and the layers of the largest image
+  NotifyKind:
+    Type: String
+    AllowedValues: ["", telegram, webhook]
+    Default: ""
+  NotifySecretArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Secrets Manager secret (JSON) with TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, or
+      OPS_WEBHOOK_URL
+  NotifyPrefix:
+    Type: String
+    Default: "[registry-scan]"
+
+Conditions:
+  HasGhcrToken: !Not [!Equals [!Ref GhcrTokenSecretArn, ""]]
+  HasNotify: !And [!Not [!Equals [!Ref NotifyKind, ""]], !Not [!Equals [!Ref NotifySecretArn, ""]]]
+  IsTelegram: !And [!Condition HasNotify, !Equals [!Ref NotifyKind, telegram]]
+  IsWebhook: !And [!Condition HasNotify, !Equals [!Ref NotifyKind, webhook]]
+  HasSecrets: !Or [!Condition HasGhcrToken, !Condition HasNotify]
+
+Resources:
+  ImageRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${AWS::StackName}-scanner"
+      ImageTagMutability: IMMUTABLE
+      EncryptionConfiguration: { EncryptionType: AES256 }
+      LifecyclePolicy:
+        LifecyclePolicyText: >-
+          {"rules":[{"rulePriority":1,"description":"keep the last 10 images",
+          "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+          "action":{"type":"expire"}}]}
+
+  StateBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: old-versions
+            Status: Enabled
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+          - Id: dated-reports
+            Status: Enabled
+            Prefix: scan/reports/
+            ExpirationInDays: 180
+
+  StateBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref StateBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt StateBucket.Arn, !Sub "${StateBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/ecs/${AWS::StackName}"
+      RetentionInDays: 90
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings: [{ Name: containerInsights, Value: disabled }]
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+      Policies:
+        - !If
+          - HasSecrets
+          - PolicyName: read-task-secrets
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource:
+                    - !If [HasGhcrToken, !Ref GhcrTokenSecretArn, !Ref AWS::NoValue]
+                    - !If [HasNotify, !Ref NotifySecretArn, !Ref AWS::NoValue]
+          - !Ref AWS::NoValue
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: read-registries
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:DescribeRepositories]
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:DescribeImages, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]
+                Resource: !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${EcrRepositories}"
+        - PolicyName: state
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt StateBucket.Arn
+                Condition: { StringLike: { "s3:prefix": ["scan/*", "scan"] } }
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
+                Resource: !Sub "${StateBucket.Arn}/scan/*"
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: agent-ops scanner, outbound HTTPS only
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: registries, S3, trivy DB, CISA KEV, notifications
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-scan"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref Cpu
+      Memory: !Ref Memory
+      EphemeralStorage: { SizeInGiB: !Ref EphemeralStorageGiB }
+      RuntimePlatform:
+        CpuArchitecture: !Ref Architecture
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: scanner
+          Image: !Sub "${ImageRepository.RepositoryUri}:${ImageTag}"
+          Essential: true
+          ReadonlyRootFilesystem: false
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: scan
+          Environment:
+            - { Name: OPS_TASK_STATE_URI, Value: !Sub "s3://${StateBucket}/scan" }
+            - { Name: OPS_SCAN_TARGETS, Value: registries }
+            - { Name: OPS_SCAN_REGISTRIES, Value: !Ref Registries }
+            - { Name: OPS_SCAN_ECR_REGION, Value: !Ref AWS::Region }
+            - { Name: OPS_SCAN_REGISTRY_INCLUDE, Value: !Ref RegistryInclude }
+            - { Name: OPS_SCAN_REGISTRY_EXCLUDE, Value: !Ref RegistryExclude }
+            - { Name: OPS_SCAN_REGISTRY_LATEST, Value: !Ref RegistryLatest }
+            - { Name: OPS_SCAN_GHCR_OWNERS, Value: !Ref GhcrOwners }
+            - { Name: OPS_NOTIFY_PREFIX, Value: !Ref NotifyPrefix }
+            - !If [HasNotify, { Name: OPS_NOTIFY_KIND, Value: !Ref NotifyKind }, !Ref AWS::NoValue]
+          Secrets:
+            - !If [HasGhcrToken, { Name: OPS_GHCR_TOKEN, ValueFrom: !Ref GhcrTokenSecretArn }, !Ref AWS::NoValue]
+            - !If [IsTelegram, { Name: TELEGRAM_BOT_TOKEN, ValueFrom: !Sub "${NotifySecretArn}:TELEGRAM_BOT_TOKEN::" }, !Ref AWS::NoValue]
+            - !If [IsTelegram, { Name: TELEGRAM_CHAT_ID, ValueFrom: !Sub "${NotifySecretArn}:TELEGRAM_CHAT_ID::" }, !Ref AWS::NoValue]
+            - !If [IsWebhook, { Name: OPS_WEBHOOK_URL, ValueFrom: !Sub "${NotifySecretArn}:OPS_WEBHOOK_URL::" }, !Ref AWS::NoValue]
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: run-scan-task
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-scan:*"
+                Condition: { ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn } }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
+                Condition: { StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com } }
+
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: nightly agent-ops registry scan
+      ScheduleExpression: !Ref ScheduleExpression
+      ScheduleExpressionTimezone: !Ref ScheduleTimezone
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 2, MaximumEventAgeInSeconds: 3600 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          PlatformVersion: LATEST
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              Subnets: !Ref SubnetIds
+              SecurityGroups: [!Ref TaskSecurityGroup]
+              AssignPublicIp: !Ref AssignPublicIp
+
+Outputs:
+  RepositoryUri:
+    Value: !GetAtt ImageRepository.RepositoryUri
+    Description: push the scanner image here, tagged ImageTag
+  StateBucket:
+    Value: !Ref StateBucket
+    Description: state under scan/state/, dated reports under scan/reports/
+  Cluster:
+    Value: !Ref Cluster
+  TaskDefinition:
+    Value: !Ref TaskDefinition
+  SecurityGroup:
+    Value: !Ref TaskSecurityGroup
+  LogGroup:
+    Value: !Ref LogGroup
