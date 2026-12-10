@@ -235,7 +235,7 @@ CONF
 
 dtrack_conf() {
   printf 'OPS_SCAN_REGISTRIES=ecr\nOPS_DTRACK_URL=%s\nOPS_DTRACK_KEY_FILE=%s\n' "${1:-https://dtrack.test/}" "$T/dtrack.key" >> "$OPS_CONF"
-  echo "odt_SECRETKEY123" > "$T/dtrack.key"; chmod 600 "$T/dtrack.key"
+  echo "odt_aaaaaaaaaaaa" > "$T/dtrack.key"; chmod 600 "$T/dtrack.key"
 }
 
 @test "dependency-track: each SBOM uploaded once as host/repo + tag, the key only in a header file" {
@@ -246,8 +246,8 @@ dtrack_conf() {
   grep -q -- "--form-string projectName=$ECR/api --form-string projectVersion=latest .*bom=@$T/var/sbom/$D2.cdx.json" "$STUB_LOG"
   grep -q -- "--form-string projectName=$ECR/tools/old --form-string projectVersion=x " "$STUB_LOG"
   grep -q -- "--form-string autoCreate=true" "$STUB_LOG"
-  ! grep -q odt_SECRETKEY "$STUB_LOG" || false
-  grep -qx "X-Api-Key: odt_SECRETKEY123" "$T/curl-headers"
+  ! grep -q odt_aaaa "$STUB_LOG" || false
+  grep -qx "X-Api-Key: odt_aaaaaaaaaaaa" "$T/curl-headers"
   grep -q $'^ok\texport:dtrack\t2 uploaded, 0 unchanged$' "$T/var/reports/coverage.txt"
   : > "$STUB_LOG"
   run bash "$REPO/bin/ops-scan"
