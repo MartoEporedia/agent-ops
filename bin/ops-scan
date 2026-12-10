@@ -8,6 +8,12 @@
 #   tag@sha256 leave the image untagged; by name Trivy would pull it again).
 #   Timeout 15m, one retry with 30m. An image that still fails keeps last night's
 #   findings and is listed in coverage.txt, so a failed scan never looks like a fix.
+# - registries (opt-in, OPS_SCAN_TARGETS): the newest tagged images of ECR, GHCR, OCIR
+#   (lib/registry/<name>.sh), pulled from the registry without a docker daemon. One
+#   CycloneDX SBOM per digest is kept in OPS_SCAN_SBOM_DIR and rescanned every night, so
+#   an image is downloaded again only when it changes (or its SBOM is OPS_SCAN_SBOM_DAYS old).
+#   Registry credentials live in a per-run docker config (0600, deleted on exit), one entry
+#   per registry host: they never reach argv, the environment, or another registry.
 # - CISA KEV catalog, kept from the last good download on failure
 # - inventory + scan hooks of the enabled modules (lib/scan/<module>.sh)
 set -uo pipefail
@@ -20,13 +26,22 @@ OPS_MODULES="docker system security"
 OPS_SCAN_HOST_SKIP="/proc,/sys,/home,/var/lib/docker,/var/lib/containerd,/snap"
 OPS_SCAN_HOST_TIMEOUT=30m   # trivy's default (5m) is too short for a full host; one retry at twice this
 OPS_SCAN_IMAGE_SKIP="/tmp"   # upstream images often leave source trees and lockfiles in /tmp
+OPS_SCAN_TARGETS="host images"   # host, images (running containers), registries
+OPS_SCAN_REGISTRIES=""           # ecr ghcr ocir (lib/registry/<name>.sh)
+OPS_SCAN_REGISTRY_LATEST=1       # newest tagged images per repository
+OPS_SCAN_REGISTRY_INCLUDE=""     # regex on host/repository; empty = all
+OPS_SCAN_REGISTRY_EXCLUDE=""
+OPS_SCAN_REGISTRY_PLATFORM=""    # e.g. linux/amd64 for multi-arch images; empty = trivy's default
+OPS_SCAN_SBOM_DAYS=30
 # shellcheck source=/dev/null
 [[ -r "$OPS_CONF" ]] && . "$OPS_CONF"
 OUT="$OPS_REPORTS"
+OPS_SCAN_SBOM_DIR="${OPS_SCAN_SBOM_DIR:-${OPS_REPORTS%/*}/sbom}"
+target() { [[ " $OPS_SCAN_TARGETS " == *" $1 "* ]]; }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 install -d -m 0700 "$OUT"
-NICE="nice -n 19 ionice -c3"
+NICE="nice -n 19"; command -v ionice >/dev/null && NICE="$NICE ionice -c3"
 
 # 1. host
 # timeout from ops.conf, one retry at twice the time; if both fail, last night's host lines
@@ -38,7 +53,9 @@ scan_host() {
 }
 host_t=$OPS_SCAN_HOST_TIMEOUT
 [[ "$host_t" =~ ^([0-9]{1,4})([mh])$ ]] || host_t=30m
-scan_host "$host_t" || scan_host "$((${host_t%[mh]} * 2))${host_t: -1}" || rm -f "$TMP/host.json"
+if target host; then
+  scan_host "$host_t" || scan_host "$((${host_t%[mh]} * 2))${host_t: -1}" || rm -f "$TMP/host.json"
+fi
 
 # 2. running images, by ID
 : > "$TMP/images.jsonl"; : > "$TMP/coverage.txt"; : > "$TMP/images.err"; : > "$TMP/stale.jsonl"
@@ -46,7 +63,8 @@ scan_image() {  # $1 image id, $2 timeout → JSON on stdout, stderr in $TMP/img
   $NICE trivy image --quiet --timeout "$2" --scanners vuln --severity HIGH,CRITICAL \
     --skip-dirs "$OPS_SCAN_IMAGE_SKIP" --format json "$1" 2>"$TMP/img.err"
 }
-docker ps -q | xargs -r docker inspect -f '{{.Image}} {{.Config.Image}}' \
+: > "$TMP/running.txt"
+target images && docker ps -q | xargs -r docker inspect -f '{{.Image}} {{.Config.Image}}' \
   | sed -E 's/@sha256:[0-9a-f]+$//' | sort -u -k1,1 > "$TMP/running.txt"
 while read -r id img; do
   if scan_image "$id" 15m > "$TMP/img.json" || scan_image "$id" 30m > "$TMP/img.json"; then
@@ -59,7 +77,97 @@ while read -r id img; do
     [[ -s "$OUT/cve.jsonl" ]] && jq -c --arg w "image:$img" 'select(.where == $w)' "$OUT/cve.jsonl" >> "$TMP/stale.jsonl"
   fi
 done < "$TMP/running.txt"
-if [[ -s "$TMP/host.json" ]]; then printf 'ok\thost\n' >> "$TMP/coverage.txt"
+
+# 2b. registries
+stale_src() { [[ -s "$OUT/cve.jsonl" ]] && jq -c --arg s "$1" 'select(.src? == $s)' "$OUT/cve.jsonl" >> "$TMP/stale.jsonl"; }
+one_line() { grep -v '^[[:space:]]*$' "$1" | tail -1 | tr -c '[:alnum:].,:;/_=()+-' ' ' | tr -s ' ' | sed 's/^ //' | cut -c1-200; }
+reg_wanted() {
+  [[ -z "$OPS_SCAN_REGISTRY_INCLUDE" || "$1" =~ $OPS_SCAN_REGISTRY_INCLUDE ]] \
+    && [[ -z "$OPS_SCAN_REGISTRY_EXCLUDE" || ! "$1" =~ $OPS_SCAN_REGISTRY_EXCLUDE ]]
+}
+reg_image() {  # $1 backend, $2 host/repo@sha256:digest, $3 label host/repo:tag
+  [[ "$2" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || return 0
+  local label="$3"; [[ "$label" =~ ^[A-Za-z0-9._/:-]+$ ]] || label="${2%@*}"
+  printf '%s\t%s\t%s\n' "$1" "$2" "$label" >> "$REG_OUT.images"
+}
+reg_auth() {  # $1 host, $2 user, password on stdin
+  local pw; pw=$(cat)
+  [[ -n "$pw" && "$1" =~ ^[a-z0-9.-]+(:[0-9]+)?$ ]] || { echo "no registry credential for $1" >&2; return 1; }
+  printf '%s\t%s\n' "$1" "$(printf '%s:%s' "$2" "$pw" | base64 | tr -d '\n')" >> "$REG_OUT.auth"
+}
+scan_sbom() {  # $1 ref by digest, $2 timeout, $3 platform or empty → $TMP/sbom.json
+  local plat=(); [[ -n "${3:-}" ]] && plat=(--platform "$3")
+  rm -f "$TMP/sbom.json"
+  DOCKER_CONFIG="$TMP/docker" $NICE trivy image --quiet --timeout "$2" --image-src remote "${plat[@]}" \
+    --format cyclonedx --skip-dirs "$OPS_SCAN_IMAGE_SKIP" --output "$TMP/sbom.json" "$1" 2>"$TMP/img.err" \
+    && [[ -s "$TMP/sbom.json" ]]
+}
+sbom_for() {  # $1 ref, $2 timeout
+  local p="$OPS_SCAN_REGISTRY_PLATFORM"
+  scan_sbom "$1" "$2" "$p" && return 0
+  # a multi-arch index without the requested platform (e.g. arm64-only builds): the other one
+  grep -q 'no child with platform' "$TMP/img.err" || return 1
+  if [[ "$p" == linux/arm64 ]]; then p=linux/amd64; else p=linux/arm64; fi
+  scan_sbom "$1" "$2" "$p"
+}
+: > "$TMP/reg-images.tsv"; : > "$TMP/reg-auth.tsv"; : > "$TMP/reg.jsonl"
+if target registries; then
+  [[ "$OPS_SCAN_REGISTRY_LATEST" =~ ^[1-9][0-9]?$ ]] || OPS_SCAN_REGISTRY_LATEST=1
+  [[ "$OPS_SCAN_SBOM_DAYS" =~ ^[1-9][0-9]{0,3}$ ]] || OPS_SCAN_SBOM_DAYS=30
+  REG_LATEST=$OPS_SCAN_REGISTRY_LATEST
+  install -d -m 0700 "$OPS_SCAN_SBOM_DIR" "$TMP/docker"
+  reg_failed=0
+  for r in $OPS_SCAN_REGISTRIES; do
+    REG_OUT="$TMP/reg-$r"; : > "$REG_OUT.images"; : > "$REG_OUT.auth"
+    if [[ ! "$r" =~ ^[a-z0-9-]+$ || ! -r "$OPS_LIB/registry/$r.sh" ]]; then
+      printf 'ERROR\tregistry:%s\tunknown registry backend\n' "$r" >> "$TMP/coverage.txt"; stale_src "registry:$r"; reg_failed=1; continue
+    fi
+    # each backend runs in a subshell: its functions and variables do not leak into the next
+    # shellcheck source=/dev/null
+    if ( . "$OPS_LIB/registry/$r.sh" && "registry_$r" ) 2>"$TMP/reg.err"; then
+      cat "$REG_OUT.images" >> "$TMP/reg-images.tsv"; cat "$REG_OUT.auth" >> "$TMP/reg-auth.tsv"
+      printf 'ok\tregistry:%s\t%s images\n' "$r" "$(wc -l < "$REG_OUT.images" | tr -d ' ')" >> "$TMP/coverage.txt"
+    else
+      # listing failed: nothing of this registry is scanned, last night's findings stay
+      err=$(one_line "$TMP/reg.err")
+      printf 'ERROR\tregistry:%s\t%s\n' "$r" "${err:-listing failed without a message}" >> "$TMP/coverage.txt"
+      { echo "== registry:$r"; tail -20 "$TMP/reg.err"; } >> "$TMP/images.err"
+      stale_src "registry:$r"; reg_failed=1
+    fi
+    rm -f "$REG_OUT.auth"
+  done
+  jq -Rn '{auths: (reduce (inputs | select(length > 0) | split("\t")) as $l ({}; .[$l[0]] = {auth: $l[1]}))}' \
+    < "$TMP/reg-auth.tsv" > "$TMP/docker/config.json"
+  rm -f "$TMP/reg-auth.tsv"
+  : > "$TMP/seen.txt"
+  while IFS=$'\t' read -r src ref label; do
+    dig="${ref##*@sha256:}"; sbom="$OPS_SCAN_SBOM_DIR/$dig.cdx.json"; echo "$dig.cdx.json" >> "$TMP/seen.txt"
+    # a digest never changes: its SBOM is reused until it is OPS_SCAN_SBOM_DAYS old (newer
+    # trivy versions detect more packages); if regenerating fails the old one is still valid
+    if [[ ! -s "$sbom" ]] || [[ -z "$(find "$sbom" -mtime -"$OPS_SCAN_SBOM_DAYS" 2>/dev/null)" ]]; then
+      if sbom_for "$ref" 15m || sbom_for "$ref" 30m; then mv "$TMP/sbom.json" "$sbom"; fi
+    fi
+    if [[ -s "$sbom" ]] && $NICE trivy sbom --quiet --timeout 15m --scanners vuln --severity HIGH,CRITICAL \
+         --format json "$sbom" > "$TMP/img.json" 2>"$TMP/img.err"; then
+      jq -c --arg img "$label" --arg src "registry:$src" '{image: $img, src: $src, results: .Results}' "$TMP/img.json" >> "$TMP/reg.jsonl"
+      printf 'ok\t%s\n' "$label" >> "$TMP/coverage.txt"
+    else
+      err=$(one_line "$TMP/img.err")
+      printf 'ERROR\t%s\t%s\n' "$label" "${err:-trivy failed without a message}" >> "$TMP/coverage.txt"
+      { echo "== $label"; tail -20 "$TMP/img.err"; } >> "$TMP/images.err"
+      [[ -s "$OUT/cve.jsonl" ]] && jq -c --arg w "image:$label" 'select(.where == $w)' "$OUT/cve.jsonl" >> "$TMP/stale.jsonl"
+    fi
+  done < <(sort -u -t $'\t' -k2,2 "$TMP/reg-images.tsv")
+  # SBOMs of digests no longer listed (deleted or superseded) go away; not after a failed
+  # listing, which would throw away the SBOMs of a whole registry for one bad night
+  [[ $reg_failed == 0 ]] && find "$OPS_SCAN_SBOM_DIR" -maxdepth 1 -name '*.cdx.json' -type f | while read -r f; do
+    grep -qxF "${f##*/}" "$TMP/seen.txt" || rm -f "$f"
+  done
+fi
+rm -rf "$TMP/docker"
+
+if ! target host; then :
+elif [[ -s "$TMP/host.json" ]]; then printf 'ok\thost\n' >> "$TMP/coverage.txt"
 else
   err=$(grep -oE '(FATAL|ERROR).*' "$TMP/host.err" | tail -1 | tr -c '[:alnum:][:space:].,:;/_=()+-' ' ' | cut -c1-200)
   printf 'ERROR\thost\t%s\n' "${err:-trivy failed without a message}" >> "$TMP/coverage.txt"
@@ -76,6 +184,10 @@ jq -c '.image as $i | .results[]? | .Vulnerabilities[]? |
   {where: "image:\($i)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
    fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120])}' \
   "$TMP/images.jsonl" >> "$TMP/findings.jsonl" 2>/dev/null
+jq -c '.image as $i | .src as $s | .results[]? | .Vulnerabilities[]? |
+  {where: "image:\($i)", id: .VulnerabilityID, pkg: .PkgName, installed: .InstalledVersion,
+   fixed: (.FixedVersion // ""), severity: .Severity, title: ((.Title // "")[0:120]), src: $s}' \
+  "$TMP/reg.jsonl" >> "$TMP/findings.jsonl" 2>/dev/null
 cat "$TMP/stale.jsonl" >> "$TMP/findings.jsonl"
 sort -u "$TMP/findings.jsonl" > "$OUT/cve.jsonl"
 { echo "scan: $(date -u +%FT%TZ)"; cat "$TMP/coverage.txt"; } > "$OUT/coverage.txt"
@@ -92,11 +204,18 @@ fi
 # 4. inventory of software that scanners miss, plus module hooks
 {
   echo "scan: $(date -u +%FT%TZ)"
-  echo "kernel: $(uname -r)"
-  echo "os: $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null)"
-  command -v nginx >/dev/null && echo "nginx: $(nginx -v 2>&1 | cut -d/ -f2)"
-  echo "docker: $(docker version --format '{{.Server.Version}}' 2>/dev/null)"
-  echo "listening (all interfaces):"; ss -tlnH | awk '{print "  " $4}' | grep -vE ' (127\.|\[::1\])' | sort -u
+  echo "targets: $OPS_SCAN_TARGETS"
+  if target host; then
+    echo "kernel: $(uname -r)"
+    echo "os: $( (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null)"
+    command -v nginx >/dev/null && echo "nginx: $(nginx -v 2>&1 | cut -d/ -f2)"
+    echo "docker: $(docker version --format '{{.Server.Version}}' 2>/dev/null)"
+    echo "listening (all interfaces):"; ss -tlnH | awk '{print "  " $4}' | grep -vE ' (127\.|\[::1\])' | sort -u
+  fi
+  if target registries; then
+    echo "registry images (newest $OPS_SCAN_REGISTRY_LATEST per repository):"
+    sort -u -t $'\t' -k2,2 "$TMP/reg-images.tsv" | awk -F'\t' '{print "  " $1 "\t" $3 "\t" $2}'
+  fi
   echo "trivy db: $(trivy version --format json 2>/dev/null | jq -r '.VulnerabilityDB.UpdatedAt // "?"')"
 } > "$OUT/inventory.txt"
 for m in $OPS_MODULES; do

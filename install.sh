@@ -52,7 +52,7 @@ case "${1:-}" in
            /etc/claude-code/managed-settings.json /etc/claude-code/CLAUDE.md /etc/codex/requirements.toml /etc/codex/rules \
            /etc/opencode/opencode.json /etc/opencode/AGENTS.md \
            /etc/sudoers.d/agent-ops /etc/cron.d/ops-scan "$LIB"
-    install -d -m 0755 "$LIB" "$LIB/bin" "$LIB/modules" "$LIB/scan" "$LIB/secrets" "$LIB/harness"
+    install -d -m 0755 "$LIB" "$LIB/bin" "$LIB/modules" "$LIB/scan" "$LIB/registry" "$LIB/secrets" "$LIB/harness"
     install -d -m 0711 /etc/ops
     install -d -m 0700 /var/lib/ops /var/lib/ops/reports /var/lib/ops/watch
     # the new ops.conf first: everything below reads it (OPS_RELEASE, OPS_IMPL, ...)
@@ -140,6 +140,7 @@ case "${1:-}" in
     install -m 0755 "$HERE/bin/daily-report" "$LIB/bin/daily-report"
     install -m 0644 "$HERE"/lib/modules/*.sh "$LIB/modules/"
     install -m 0644 "$HERE"/lib/scan/*.sh "$LIB/scan/"
+    install -m 0644 "$HERE"/lib/registry/*.sh "$LIB/registry/"
     install -m 0600 "$HERE/lib/secrets/backends.py" "$LIB/secrets/backends.py"
     install -m 0755 "$HERE/harness/render.py" "$HERE/harness/run-headless" "$LIB/harness/"
     [[ -e $cfg/accepted-risks.tsv ]] && install -m 0644 "$cfg/accepted-risks.tsv" /etc/ops/accepted-risks.tsv
