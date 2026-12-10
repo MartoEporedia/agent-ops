@@ -97,3 +97,21 @@ STUB
   run bash "$REPO/bin/ops-scan"
   [ ! -e "$T/reports/report.html" ]
 }
+
+@test "each scan appends its summary to history.jsonl, keeping the last 400" {
+  for i in $(seq 1 405); do echo "{\"t\":\"old-$i\"}"; done > "$T/reports/history.jsonl"
+  printf '#!/bin/bash\n[[ $1 == scan-summary ]] && echo "{\\"t\\":\\"this-scan\\"}"; [[ $1 == html ]] && echo "<html></html>"; true\n' > "$T/bin/fake-ops"
+  chmod +x "$T/bin/fake-ops"; echo "OPS_HTML_BIN=$T/bin/fake-ops" >> "$OPS_CONF"
+  run bash "$REPO/bin/ops-scan"
+  [ "$(wc -l < "$T/reports/history.jsonl")" -eq 400 ]
+  [ "$(tail -n 1 "$T/reports/history.jsonl")" = '{"t":"this-scan"}' ]
+  [ "$(head -n 1 "$T/reports/history.jsonl")" = '{"t":"old-7"}' ]
+}
+
+@test "a failing summary leaves the history as it was" {
+  echo '{"t":"old"}' > "$T/reports/history.jsonl"
+  printf '#!/bin/bash\nexit 1\n' > "$T/bin/fake-ops"; chmod +x "$T/bin/fake-ops"
+  echo "OPS_HTML_BIN=$T/bin/fake-ops" >> "$OPS_CONF"
+  run bash "$REPO/bin/ops-scan"
+  [ "$(cat "$T/reports/history.jsonl")" = '{"t":"old"}' ]
+}

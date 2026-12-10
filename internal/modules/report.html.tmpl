@@ -13,6 +13,7 @@
   --link: #0a4fb3; --focus: #0a4fb3;
   --crit: #a40e26; --high: #953800; --kev: #5a2ca0; --ok: #1a6b32; --err: #a40e26;
   --new-bg: #fff8c5; --new-fg: #4d2d00;
+  --series: #257de0; --up: #ec4647; --down: #257de0; --grid: #e6e8eb; --hover: #f0f3f6;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -20,6 +21,7 @@
     --link: #79b8ff; --focus: #79b8ff;
     --crit: #b62324; --high: #9e4a00; --kev: #6e40c9; --ok: #238636; --err: #b62324;
     --new-bg: #3d2e00; --new-fg: #f2cc60;
+    --series: #338ced; --up: #eb6263; --down: #338ced; --grid: #21262d; --hover: #1c2129;
   }
 }
 * { box-sizing: border-box; }
@@ -63,6 +65,28 @@ summary { cursor: pointer; padding: .5rem .75rem; display: flex; flex-wrap: wrap
 summary .name { font-weight: 600; overflow-wrap: anywhere; }
 details > .table-wrap { padding: 0 .75rem; }
 pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: .75rem; overflow-x: auto; font-size: .85rem; }
+/* history: SVG drawn by ops, hover through CSS and native tooltips (no script) */
+.charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); gap: 1rem; }
+figure { margin: 0; border: 1px solid var(--line); border-radius: 6px; padding: .5rem .75rem .25rem; }
+figure h3 { font-size: 1rem; margin: 0; }
+.legend { display: flex; gap: 1rem; font-size: .85rem; color: var(--muted); margin: .15rem 0 0; padding: 0; list-style: none; }
+.key { display: inline-block; width: .75rem; height: .75rem; border-radius: 2px; vertical-align: -.05rem; margin-right: .3rem; }
+svg.chart { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--muted); font: 11px system-ui, -apple-system, "Segoe UI", sans-serif; }
+svg text.value { fill: var(--fg); font-weight: 600; }
+.gridline { stroke: var(--grid); stroke-width: 1; shape-rendering: crispEdges; }
+.baseline { stroke: var(--muted); stroke-width: 1; shape-rendering: crispEdges; }
+.line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.marker { fill: var(--series); stroke: var(--bg); stroke-width: 2; }
+.up, .up-key { fill: var(--up); background: var(--up); } .down, .down-key { fill: var(--down); background: var(--down); }
+.hit rect { fill: transparent; }
+.hit .guide, .hit .marker { visibility: hidden; }
+.hit:hover rect { fill: var(--hover); }
+.hit:hover .guide, .hit:hover .marker { visibility: visible; }
+.guide { stroke: var(--muted); stroke-width: 1; }
+.line, .gridline, .baseline, .guide { vector-effect: non-scaling-stroke; }
+@media (max-width: 600px) { svg.chart text { font-size: 15px; } } /* the chart scales down, its text should not */
+summary svg { flex: none; align-self: center; }
 footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
 </style>
 </head>
@@ -78,6 +102,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
   <nav aria-label="Sections">
     <ul>
       <li><a href="#summary">Summary</a></li>
+      {{if .History}}<li><a href="#history">History</a></li>{{end}}
       <li><a href="#fix-first">Fix first</a></li>
       <li><a href="#targets">By target</a></li>
       {{if .HasPrev}}<li><a href="#resolved">Resolved</a></li>{{end}}
@@ -112,6 +137,62 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
   <p class="muted">Only HIGH and CRITICAL findings are collected. Accepted risks are listed but not counted.</p>
 </section>
 
+{{with .History}}
+<section aria-labelledby="history">
+  <h2 id="history">History</h2>
+  <p class="muted">{{len .Rows}} scans since {{.Since}}. Hover a chart for the values of one scan; the table below has all of them.</p>
+  <div class="charts">
+  {{range .Lines}}
+  <figure>
+    <h3 id="{{.ID}}-t">{{.Title}}</h3>
+    <svg class="chart" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-labelledby="{{.ID}}-t {{.ID}}-d">
+      <desc id="{{.ID}}-d">{{.Desc}}</desc>
+      {{$c := .}}
+      {{range .Grid}}<line class="gridline" x1="{{$c.L}}" x2="{{$c.R}}" y1="{{.Y}}" y2="{{.Y}}"/><text x="{{sub $c.L 6}}" y="{{.Y}}" dy=".35em" text-anchor="end">{{.Label}}</text>
+      {{end}}
+      {{range .XLabels}}<text x="{{.X}}" y="{{sub $c.H 6}}" text-anchor="{{.Anchor}}">{{.Label}}</text>
+      {{end}}
+      <path class="line" d="{{.Path}}"/>
+      {{range .Points}}<g class="hit"><title>{{.Tip}}</title><rect x="{{.HitX}}" y="0" width="{{.HitW}}" height="{{sub $c.H 22}}"/><line class="guide" x1="{{.X}}" x2="{{.X}}" y1="10" y2="{{sub $c.H 24}}"/><circle class="marker" cx="{{.X}}" cy="{{.Y}}" r="4"/></g>
+      {{end}}
+      <circle class="marker" cx="{{.Last.X}}" cy="{{.Last.Y}}" r="4"/>
+      <text class="value" x="{{add .Last.X 8}}" y="{{.Last.Y}}" dy=".35em">{{.LastValue}}</text>
+    </svg>
+  </figure>
+  {{end}}
+  {{with .Changes}}
+  <figure>
+    <h3 id="{{.ID}}-t">{{.Title}}</h3>
+    <ul class="legend"><li><span class="key up-key" aria-hidden="true"></span>New (up)</li><li><span class="key down-key" aria-hidden="true"></span>Resolved (down)</li></ul>
+    <svg class="chart" viewBox="0 0 {{.W}} {{.H}}" role="img" aria-labelledby="{{.ID}}-t {{.ID}}-d">
+      <desc id="{{.ID}}-d">{{.Desc}}</desc>
+      {{$c := .}}
+      {{range .Grid}}<line class="gridline" x1="{{$c.L}}" x2="{{$c.R}}" y1="{{.Y}}" y2="{{.Y}}"/><text x="{{sub $c.L 6}}" y="{{.Y}}" dy=".35em" text-anchor="end">{{.Label}}</text>
+      {{end}}
+      {{range .XLabels}}<text x="{{.X}}" y="{{sub $c.H 6}}" text-anchor="{{.Anchor}}">{{.Label}}</text>
+      {{end}}
+      {{range .Bars}}<g class="hit"><title>{{.Tip}}</title><rect x="{{.HitX}}" y="0" width="{{.HitW}}" height="{{sub $c.H 22}}"/>{{with .Up}}<path class="up" d="{{.}}"/>{{end}}{{with .Down}}<path class="down" d="{{.}}"/>{{end}}</g>
+      {{end}}
+      <line class="baseline" x1="{{.L}}" x2="{{.R}}" y1="{{.Zero}}" y2="{{.Zero}}"/>
+    </svg>
+  </figure>
+  {{end}}
+  </div>
+  <details>
+    <summary>History as a table</summary>
+    <div class="table-wrap">
+    <table>
+      <caption>One row per scan, newest first</caption>
+      <thead><tr><th scope="col">Scan</th><th scope="col">Critical</th><th scope="col">High</th><th scope="col">KEV</th><th scope="col">With a fix</th><th scope="col">New</th><th scope="col">Resolved</th><th scope="col">Accepted</th><th scope="col">Not scanned</th></tr></thead>
+      <tbody>
+      {{range .Rows}}<tr><td><span class="mono">{{.T.Format "2006-01-02 15:04"}}</span></td><td>{{.Critical}}</td><td>{{.High}}</td><td>{{.KEV}}</td><td>{{.Fixable}}</td><td>{{.New}}</td><td>{{.Resolved}}</td><td>{{.Accepted}}</td><td>{{.NotScanned}}</td></tr>
+      {{end}}</tbody>
+    </table>
+    </div>
+  </details>
+</section>
+{{end}}
+
 <section aria-labelledby="fix-first">
   <h2 id="fix-first">Fix first</h2>
   {{if .Top}}
@@ -142,6 +223,7 @@ footer { padding: 2rem 1rem; color: var(--muted); font-size: .85rem; }
     <summary>
       <span class="name">{{.Name}}</span>
       <span class="muted">{{.Kind}}</span>
+      {{with .Spark}}<svg width="96" height="24" viewBox="0 0 96 24" role="img" aria-label="{{.Label}}"><title>{{.Label}}</title><path class="line" d="{{.Path}}"/><circle class="marker" cx="{{.Last.X}}" cy="{{.Last.Y}}" r="4"/></svg>{{end}}
       <span>{{.Critical}} critical, {{.High}} high, {{.Fixable}} with a fix{{if .KEV}}, <span class="badge kev">{{.KEV}} KEV</span>{{end}}{{if .New}}, <span class="badge new">{{.New}} new</span>{{end}}</span>
     </summary>
     <div class="table-wrap">

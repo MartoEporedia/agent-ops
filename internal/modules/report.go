@@ -25,6 +25,8 @@ var reportFS embed.FS
 
 var reportTmpl = template.Must(template.New("report.html.tmpl").Funcs(template.FuncMap{
 	"advisory": advisoryURL,
+	"add":      func(a, b float64) float64 { return a + b },
+	"sub":      func(a, b float64) float64 { return a - b },
 }).ParseFS(reportFS, "report.html.tmpl"))
 
 var (
@@ -56,6 +58,7 @@ type rTarget struct {
 	Name, Kind                        string
 	Critical, High, KEV, Fixable, New int
 	Findings                          []rFinding
+	Spark                             *sparkline // critical+high in recent scans, from history.jsonl
 }
 
 type rCoverage struct{ Status, Target, Detail string }
@@ -75,6 +78,7 @@ type reportData struct {
 	Resolved                                    []rFinding
 	NotScanned, Coverage                        []rCoverage
 	Inventory                                   string
+	History                                     *historyView // nil below two scans
 }
 
 func readFindings(path string) ([]rFinding, bool) {
@@ -308,6 +312,13 @@ func renderReport(o *Ops, w io.Writer, now time.Time) error {
 	d, ok := buildReport(o, now)
 	if !ok {
 		return Fail(1, "no scan yet (ops-scan runs at %s)", o.Conf.Get("OPS_SCAN_TIME", "03:40"))
+	}
+	h := readHistory(o.Reports + "/history.jsonl")
+	d.History = buildHistory(h)
+	if d.History != nil {
+		for i := range d.Targets {
+			d.Targets[i].Spark = buildSpark(h, d.Targets[i].Name)
+		}
 	}
 	return reportTmpl.Execute(w, d)
 }

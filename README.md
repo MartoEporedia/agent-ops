@@ -62,7 +62,9 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   `ops scan-errors`, `ops inventory`, `ops upstream <image>` (newest registry tags)
 - `ops html` — the last scan as **one self-contained HTML page**: what to fix first (KEV,
   critical with a fix), findings per host/container/registry image, what is new and what was
-  fixed since the previous scan, coverage. No scripts, no external resources, a CSP that
+  fixed since the previous scan, coverage, and the **history**: critical, high and KEV over
+  time, new vs resolved per scan, a sparkline per target (SVG drawn by `ops`, from the
+  `history.jsonl` that `ops-scan` appends to through `ops scan-summary`). No scripts, no external resources, a CSP that
   forbids both; WCAG AA in light and dark mode. `ops-scan` writes it as `report.html` next to
   the other reports (`ssh host sudo ops html > report.html` to look at it)
 - registry scanning: the newest tagged images of **Amazon ECR, GitHub Container Registry and

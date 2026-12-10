@@ -225,9 +225,15 @@ for m in $OPS_MODULES; do
   [[ "$m" =~ ^[a-z0-9-]+$ && -r "$OPS_LIB/scan/$m.sh" ]] && . "$OPS_LIB/scan/$m.sh"
 done
 
-# 5. HTML report (Go ops only: the shell version has no `ops html`). A failure keeps the
-# old page out of the way rather than showing it as current.
+# 5. History and HTML report (Go ops only: the shell version has neither). One summary
+# line per scan, about a year of them; a failed render keeps the old page out of the way
+# rather than showing it as current.
 OPS_HTML_BIN="${OPS_HTML_BIN:-/usr/local/sbin/ops}"
+if [[ -x "$OPS_HTML_BIN" ]] && OPS_CONF="$OPS_CONF" "$OPS_HTML_BIN" scan-summary > "$TMP/summary.json" 2>/dev/null \
+   && [[ -s "$TMP/summary.json" ]]; then
+  { [[ -r "$OUT/history.jsonl" ]] && tail -n 399 "$OUT/history.jsonl"; cat "$TMP/summary.json"; } > "$TMP/history.jsonl"
+  mv "$TMP/history.jsonl" "$OUT/history.jsonl"
+fi
 rm -f "$OUT/report.html"
 if [[ -x "$OPS_HTML_BIN" ]] && OPS_CONF="$OPS_CONF" "$OPS_HTML_BIN" html > "$TMP/report.html" 2>/dev/null \
    && [[ -s "$TMP/report.html" ]]; then

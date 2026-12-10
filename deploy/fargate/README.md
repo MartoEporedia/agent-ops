@@ -89,7 +89,8 @@ host.
   `<image>: 3 critical, 6 high, 9 with a fix, KEV: CVE-...`, plus `NOT SCANNED` lines for
   anything that could not be listed or pulled.
 - **The whole scan as one page**: `s3://<bucket>/scan/reports/<date>/report.html` (fix
-  first, per image, new and fixed since the previous night, coverage). It is a static page
+  first, per image, new and fixed since the previous night, coverage, history: the state
+  keeps `history.jsonl`, one line per night, about a year). It is a static page
   without scripts: `aws s3 cp` it, or share it with `aws s3 presign` (the link expires).
 - **Full list**: `ops cve` in the log, and `cve.jsonl`, `coverage.txt` and `inventory.txt`
   in the same folder. This is also what an agent (the daily
