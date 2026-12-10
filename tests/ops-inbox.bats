@@ -66,5 +66,5 @@ outcome() { cat "$STATE/$(date -u +%F)/outcome.txt"; }
   run bash "$REPO_SRC/inbox/ops-inbox.sh"
   grep -q "<<<PROPOSAL R1" "$T/prompt.txt"
   grep -q "key: CVE-1" "$T/prompt.txt"
-  ! grep -q "remediation.md" "$T/prompt.txt"
+  ! grep -q "remediation.md" "$T/prompt.txt" || false
 }
