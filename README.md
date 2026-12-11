@@ -70,6 +70,11 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   `history.jsonl` that `ops-scan` appends to through `ops scan-summary`). No scripts, no external resources, a CSP that
   forbids both; WCAG AA in light and dark mode. `ops-scan` writes it as `report.html` next to
   the other reports (`ssh host sudo ops html > report.html` to look at it)
+- `ops remediation <package-or-target>` (Go) exports fix candidates and scan coverage as
+  JSON. Pass a package such as `pillow` or the exact target shown in the HTML report,
+  such as `n8n-baileys`. Use the reported versions and advisories to locate the owning
+  manifest or upstream image. Verify coverage, test the proposed update, and scan the
+  rebuilt artifact before treating the finding as resolved.
 - registry scanning: the newest tagged images of **Amazon ECR, GitHub Container Registry and
   OCI Container Registry**, pulled by digest without a docker daemon, one SBOM per digest
   rescanned every night; runs without a host too (ECS Fargate, OCI container instances);

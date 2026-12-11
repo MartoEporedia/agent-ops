@@ -42,6 +42,7 @@ func Security(o *Ops) {
 	o.Register(Command{Name: "scan-summary", Class: Read, Args: None, Help: "the last scan as one JSON line (ops-scan appends it to history.jsonl)", Run: func(o *Ops, _ []string) error {
 		return scanSummary(o)
 	}})
+	o.Register(Command{Name: "remediation", Class: Read, Args: Req, Help: "<package-or-target>: export fix candidates and coverage as JSON", Run: remediation})
 	o.Register(Command{Name: "upstream", Class: Read, Args: Req, Help: "<image>: newest registry tags of a running image", Run: upstream})
 }
 
