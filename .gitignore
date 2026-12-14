@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 .ops-inbox/
 build/
+
+*.sync.json
