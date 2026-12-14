@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 	"time"
 
 	. "github.com/MartoEporedia/agent-ops/internal/ops"
@@ -25,6 +26,7 @@ type hPoint struct {
 	Accepted   int               `json:"accepted"`
 	New        int               `json:"new"`
 	Resolved   int               `json:"resolved"`
+	Checked    int               `json:"checked"` // successful coverage entries, excluding exports
 	NotScanned int               `json:"not_scanned"`
 	Targets    map[string][2]int `json:"targets"` // name → [critical, high]
 }
@@ -33,6 +35,11 @@ func summaryOf(d reportData, t time.Time) hPoint {
 	p := hPoint{T: t.UTC().Truncate(time.Second), Critical: d.Critical, High: d.High, KEV: d.KEV,
 		Fixable: d.Fixable, Accepted: d.Accepted, New: d.New, Resolved: len(d.Resolved),
 		NotScanned: len(d.NotScanned), Targets: map[string][2]int{}}
+	for _, c := range d.Coverage {
+		if c.Status == "ok" && !strings.HasPrefix(c.Target, "export:") {
+			p.Checked++
+		}
+	}
 	for _, t := range d.Targets {
 		p.Targets[t.Name] = [2]int{t.Critical, t.High}
 	}

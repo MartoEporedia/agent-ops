@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "outcome": "complete",
+  "reasons": [],
+  "limitations": ["observed-responses-only", "passive-checks-only", "no-authenticated-content", "tls-protocols-not-enumerated"],
+  "requests": 1,
+  "body_bytes": 320,
+  "pages": [
+    {
+      "ordinal": 1, "depth": 0, "http_status": 200,
+      "checks": [
+        {"id":"tls","disposition":"informational","reason":"certificate-verified-tls-1.3"},
+        {"id":"header-csp","disposition":"informational","reason":"header-not-observed","remediation":"Review policy requirements."},
+        {"id":"header-hsts","disposition":"informational","reason":"header-observed"},
+        {"id":"header-nosniff","disposition":"informational","reason":"header-observed"},
+        {"id":"header-referrer-policy","disposition":"informational","reason":"header-observed"},
+        {"id":"header-permissions-policy","disposition":"informational","reason":"header-observed"},
+        {"id":"cookies","disposition":"skipped","reason":"no-cookies"}
+      ]
+    }
+  ],
+  "limits": {"depth":0,"redirect_hops":0,"pages":1,"requests":1,"header_bytes":16384,"body_bytes":65536,"timeout_ns":10000000000},
+  "http_probe":{"id":"http-redirect","disposition":"skipped","reason":"not-requested"}
+}
