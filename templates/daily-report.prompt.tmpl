@@ -1,6 +1,9 @@
 Daily security and health report of {{HOST}}. Follow AGENTS.md / CLAUDE.md. Change nothing: only read-only `sudo ops` commands, reading files, fetching the allowed sources, and writing under ~/work/.
 
+How to run commands: one `sudo ops <command> [args]` per Bash call, exactly as written, with nothing around it: no `cd`, no `;`/`&&`, no loops, no pipes (`| head`), no redirections (`2>&1`). Only those exact forms are allowed; anything else is refused without asking. If a call is refused, retry it as a plain single command before concluding anything. Write "report incomplete" only if plain single `sudo ops` calls are refused too, and name the call that was refused.
+
 1. `ops status`, `ops ps`, `ops integrity`, `ops ports`, `ops users`, `ops auth 24h`, `ops bans`, `ops certs`, `ops cve CRITICAL all`, `ops env-check`, `ops actions`{{EXTRA_COMMANDS}}.
+   Certificates: a certificate that expires soon is not a problem until its renewal window has passed. CloudPanel renews Let's Encrypt certificates about 7 days before expiry, certbot about 30 days before. Flag it only when fewer days remain than that window (minus one day), or when the certificate is not managed by any renewal tool.
 2. Look for signs of attack or compromise: unexpected successful SSH logins or sudo, changed system files, new ports, users or keys, spikes of 4xx/5xx or of requests from one client, requests to sensitive paths (/.env, /.git, /wp-login.php, .php uploads) answered with 200, restarted or unhealthy containers, env files not aligned with the store.
 3. Compare with yesterday's report in ~/work/daily/ if there is one: report above all what is NEW.
 4. CVE HIGH: the script already compared `ops cve HIGH` with yesterday (see Context below). Read the file of new lines and assess only those.
