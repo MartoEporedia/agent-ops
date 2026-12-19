@@ -33,13 +33,14 @@ import (
 )
 
 type watch struct {
-	C                                        opsconf.Conf
-	modules                                  map[string]bool
-	stateDir, knownKeys, notifyCmd           string
-	diskPct, memMB, site5xx, flood, certDays int
-	certHint, dailyDir, dailyLate            string
-	certGlobs, accessGlobs, integrityGlobs   []string
-	now                                      func() time.Time
+	C                                  opsconf.Conf
+	modules                            map[string]bool
+	stateDir, knownKeys, notifyCmd     string
+	diskPct, memMB, site5xx, flood     int
+	dailyDir, dailyLate, clpDB, sqlite string
+	accessGlobs, integrityGlobs        []string
+	certSets                           []certSet
+	now                                func() time.Time
 }
 
 const windowMin = 15
@@ -54,15 +55,24 @@ func newWatch(c opsconf.Conf) *watch {
 	w.notifyCmd = c.Get("OPS_NOTIFY", "/usr/local/sbin/ops-notify")
 	w.diskPct, w.memMB = c.Int("OPS_WATCH_DISK_PCT", 85), c.Int("OPS_WATCH_MEM_MB", 400)
 	w.site5xx, w.flood = c.Int("OPS_WATCH_5XX", 20), c.Int("OPS_WATCH_FLOOD", 3000)
-	w.certDays = c.Int("OPS_WATCH_CERT_DAYS", 21)
-	w.certHint = c.Get("OPS_WATCH_CERT_HINT", "the automatic renewal did not run")
-	w.certGlobs = c.Words("OPS_CERT_GLOBS", "/etc/letsencrypt/live/*/cert.pem")
+	w.certSets = []certSet{{
+		globs: c.Words("OPS_CERT_GLOBS", "/etc/letsencrypt/live/*/cert.pem"),
+		days:  c.Int("OPS_WATCH_CERT_DAYS", 21),
+		hint:  c.Get("OPS_WATCH_CERT_HINT", "the automatic renewal did not run"),
+	}}
 	w.accessGlobs = c.Words("OPS_NGINX_ACCESS_GLOBS", "/var/log/nginx/access.log")
 	if w.modules["cloudpanel"] {
-		w.certGlobs = append(w.certGlobs, "/etc/nginx/ssl-certificates/*.crt")
+		// CloudPanel renews only in the last 7 days before expiry (RENEW_DAYS_BEFORE_EXPIRATION),
+		// at 05:15 every night: a warning earlier than that is noise, not a failure.
+		w.certSets = append(w.certSets, certSet{
+			globs: c.Words("OPS_CLP_CERT_GLOBS", "/etc/nginx/ssl-certificates/*.crt"),
+			days:  c.Int("OPS_WATCH_CLP_CERT_DAYS", 5),
+			hint:  "CloudPanel did not renew it (see its notifications), clpctl lets-encrypt:install:certificate --domainName={name}",
+		})
 		w.accessGlobs = append(w.accessGlobs, "/home/*/logs/nginx/access.log")
-		w.certHint = "clpctl lets-encrypt:install:certificate --domainName={name}"
+		w.clpDB = c.Get("OPS_CLP_DB", "/home/clp/htdocs/app/data/db.sq3")
 	}
+	w.sqlite = c.Get("OPS_SQLITE", "sqlite3")
 	w.dailyDir, w.dailyLate = c.Get("OPS_DAILY_DIR", ""), c.Get("OPS_DAILY_LATE_UTC", "09:30")
 	w.integrityGlobs = append([]string{
 		"/etc/passwd", "/etc/group", "/etc/shadow", "/etc/sudoers", "/etc/sudoers.d/*",
@@ -330,30 +340,65 @@ func (w *watch) web() map[string]string {
 	return p
 }
 
-// certs: certificates that expire within OPS_WATCH_CERT_DAYS (parsed in Go, no openssl).
+type certSet struct {
+	globs []string
+	days  int
+	hint  string
+}
+
+// certs: certificates that expire within their set's threshold (parsed in Go, no openssl).
 func (w *watch) certs() map[string]string {
 	p := map[string]string{}
-	for _, crt := range safefile.Globs(strings.Join(w.certGlobs, " ")) {
-		b, err := os.ReadFile(crt)
-		if err != nil {
-			continue
-		}
-		blk, _ := pem.Decode(b)
-		if blk == nil {
-			continue
-		}
-		c, err := x509.ParseCertificate(blk.Bytes)
-		if err != nil {
-			continue
-		}
-		days := int(c.NotAfter.Sub(w.now()).Hours() / 24)
-		if days < w.certDays {
-			name := strings.TrimSuffix(filepath.Base(crt), ".crt")
-			if !strings.HasSuffix(crt, ".crt") {
-				name = filepath.Base(filepath.Dir(crt))
+	for _, set := range w.certSets {
+		for _, crt := range safefile.Globs(strings.Join(set.globs, " ")) {
+			b, err := os.ReadFile(crt)
+			if err != nil {
+				continue
 			}
-			p["cert:"+name] = fmt.Sprintf("certificate %s expires in %d days: ", name, days) + strings.ReplaceAll(w.certHint, "{name}", name)
+			blk, _ := pem.Decode(b)
+			if blk == nil {
+				continue
+			}
+			c, err := x509.ParseCertificate(blk.Bytes)
+			if err != nil {
+				continue
+			}
+			days := int(c.NotAfter.Sub(w.now()).Hours() / 24)
+			if days < set.days {
+				name := strings.TrimSuffix(filepath.Base(crt), ".crt")
+				if !strings.HasSuffix(crt, ".crt") {
+					name = filepath.Base(filepath.Dir(crt))
+				}
+				p["cert:"+name] = fmt.Sprintf("certificate %s expires in %d days: ", name, days) + strings.ReplaceAll(set.hint, "{name}", name)
+			}
 		}
+	}
+	return p
+}
+
+// clpRenewFailed: Let's Encrypt renewals that CloudPanel logged as failed in the last 2 days.
+// CloudPanel shows them only in its own notification panel, which nobody reads.
+func (w *watch) clpRenewFailed() map[string]string {
+	if w.clpDB == "" {
+		return nil
+	}
+	if _, err := os.Stat(w.clpDB); err != nil {
+		return nil
+	}
+	const prefix = "Let's Encrypt Certificate renew failed: "
+	q := "SELECT created_at, replace(replace(subject,char(9),' '),char(10),' '), " +
+		"replace(replace(substr(message,1,200),char(9),' '),char(10),' ') FROM notification " +
+		"WHERE subject LIKE 'Let''s Encrypt Certificate renew failed:%' " +
+		"AND created_at >= datetime('now','-2 days') ORDER BY id"
+	out := sh(w.sqlite, "-readonly", "-batch", "-noheader", "-separator", "\t", w.clpDB, q)
+	p := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.SplitN(line, "\t", 3)
+		if len(f) < 3 || !strings.HasPrefix(f[1], prefix) {
+			continue
+		}
+		domain := strings.TrimSuffix(strings.TrimPrefix(f[1], prefix), ".")
+		p["clp-renew:"+domain] = fmt.Sprintf("CloudPanel failed to renew the certificate of %s (%s UTC): %s", domain, f[0], f[2])
 	}
 	return p
 }
@@ -426,7 +471,7 @@ func (w *watch) run(args []string) {
 	first := st.Integrity == nil
 	var alerts []string
 
-	checks := []func() map[string]string{w.units, w.resources, w.certs, w.daily}
+	checks := []func() map[string]string{w.units, w.resources, w.certs, w.clpRenewFailed, w.daily}
 	if w.modules["docker"] {
 		checks = append([]func() map[string]string{w.containers}, checks...)
 	}
