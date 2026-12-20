@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# The fetch gate: only status / get / notify-pr, nothing else.
+# The fetch gate: only status / get / export / notify-pr, nothing else.
 
 setup() {
   REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"; export HOME="$BATS_TEST_TMPDIR/home"
@@ -21,7 +21,7 @@ gate() { SSH_ORIGINAL_COMMAND="$1" run bash "$G"; }
   gate "get 2026-11-28 remediation"; [[ "$output" == "## R1"* ]]
 }
 @test "shell commands, traversal and extra arguments are refused" {
-  for c in "id" "cat /etc/passwd" "get ../../etc/passwd summary" "get 2026-11-28 ../x" "get 2026-11-28 summary extra" "status now" ""; do
+  for c in "id" "export all" "export; id" "cat /etc/passwd" "get ../../etc/passwd summary" "get 2026-11-28 ../x" "get 2026-11-28 summary extra" "status now" ""; do
     gate "$c"; [ "$status" -eq 2 ]
   done
 }
@@ -31,4 +31,9 @@ gate() { SSH_ORIGINAL_COMMAND="$1" run bash "$G"; }
 }
 @test "notify-pr is refused without an owner or for another owner" {
   gate "notify-pr 2026-11-28 R1 https://github.com/evil/repo/pull/1"; [ "$status" -eq 2 ]
+}
+@test "export runs only ops export through sudo" {
+  printf '#!/bin/bash\necho "sudo $*"\n' > "$BATS_TEST_TMPDIR/bin/sudo"; chmod +x "$BATS_TEST_TMPDIR/bin/sudo"
+  gate export
+  [ "$status" -eq 0 ]; [ "$output" = "sudo -n /usr/local/sbin/ops export" ]
 }
