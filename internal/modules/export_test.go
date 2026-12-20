@@ -98,3 +98,23 @@ func TestExportWithoutScanOrDockerStillAnswers(t *testing.T) {
 		t.Fatalf("export must print one JSON line: %v %q", err, b.String())
 	}
 }
+
+func TestExportCapKeepsTheMostUrgentFindingsOfEveryTarget(t *testing.T) {
+	in := []exportFinding{
+		{Target: "a", ID: "high-1", Severity: "HIGH"}, {Target: "a", ID: "high-2", Severity: "HIGH"},
+		{Target: "a", ID: "accepted", Severity: "CRITICAL", Accepted: "until 2026-12-31"},
+		{Target: "a", ID: "build", Severity: "CRITICAL", BuildOnly: true},
+		{Target: "b", ID: "crit", Severity: "CRITICAL"}, {Target: "c", ID: "kev", Severity: "HIGH", KEV: true},
+	}
+	got, more := capFindings(in, 4)
+	var ids []string
+	for _, f := range got {
+		ids = append(ids, f.ID)
+	}
+	if s := strings.Join(ids, " "); s != "kev crit high-1 high-2" || more != 2 {
+		t.Fatalf("got %q, %d left out", s, more)
+	}
+	if all, more := capFindings(in, 100); len(all) != 6 || more != 0 {
+		t.Fatalf("under the limit nothing is left out: %d, %d", len(all), more)
+	}
+}
