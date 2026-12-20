@@ -19,7 +19,7 @@ import (
 
 const (
 	exportSchema      = 1
-	exportMaxFindings = 1000
+	exportMaxFindings = 10000 // about 300 bytes each; the fetch gate cuts at 8 MB
 	exportMaxIncident = 100
 	exportMaxTitle    = 200
 )
@@ -144,15 +144,12 @@ func buildExport(o *Ops, now time.Time, containers func() ([]exportContainer, er
 		doc.Summary, doc.Scan, doc.KEVDate = &p, p.T.Format(time.RFC3339), d.KEVDate
 		for _, tg := range d.Targets {
 			for _, f := range tg.Findings {
-				if len(doc.Findings) == exportMaxFindings {
-					doc.MoreFindings++
-					continue
-				}
 				doc.Findings = append(doc.Findings, exportFinding{Target: tg.Name, Kind: tg.Kind, ID: f.ID, Pkg: f.Pkg,
 					Installed: f.Installed, Fixed: f.Fixed, Severity: f.Severity, Title: clip(f.Title, exportMaxTitle),
 					KEV: f.KEV, Accepted: f.Accepted, BuildOnly: f.BuildOnly, New: f.New})
 			}
 		}
+		doc.Findings, doc.MoreFindings = capFindings(doc.Findings, exportMaxFindings)
 		for _, u := range d.Upgrades {
 			doc.Upgrades = append(doc.Upgrades, exportUpgrade{Pkg: u.Pkg, Fixed: u.Fixed, Action: u.Action,
 				Findings: u.Findings, Critical: u.Critical, High: u.High, KEV: u.KEV, Targets: u.Targets})
@@ -171,6 +168,29 @@ func buildExport(o *Ops, now time.Time, containers func() ([]exportContainer, er
 	}
 	doc.Incidents, doc.IncidentsWindow = readIncidents(o.Reports + "/logscan/incidents.json")
 	return doc
+}
+
+// capFindings puts the most urgent findings of all targets first, then cuts: whatever the
+// limit leaves out is the least urgent, never a whole target with its critical findings.
+func capFindings(fs []exportFinding, limit int) ([]exportFinding, int) {
+	rank := func(f exportFinding) int {
+		r := 0
+		if f.Accepted != "" || f.BuildOnly { // set aside: after everything that counts
+			r += 4
+		}
+		if !f.KEV {
+			r += 2
+		}
+		if f.Severity != "CRITICAL" {
+			r++
+		}
+		return r
+	}
+	sort.SliceStable(fs, func(i, j int) bool { return rank(fs[i]) < rank(fs[j]) })
+	if len(fs) <= limit {
+		return fs, 0
+	}
+	return fs[:limit], len(fs) - limit
 }
 
 // parseInventory reads the inventory.txt that ops-scan writes (see bin/ops-scan, step 4).
