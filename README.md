@@ -26,7 +26,8 @@ The perimeter is **not** the agent harness. It is:
    Every change is logged;
 3. a **read-only profile** (`OPS_AGENT_PROFILE=read-only`): `ops` itself refuses `change`
    commands for the agent user, for harnesses that cannot guarantee "ask";
-4. a **forced-command gate** for the workstation key: it can only download the report files.
+4. a **forced-command gate** for the workstation key: it can only download the report files and
+   the `ops export` document.
 
 The harness configuration is generated from the same command registry (`ops --policy`) and adds
 defense in depth: no bypass modes, no MCP servers, instructions in root-only locations.
@@ -60,6 +61,10 @@ Codex notes, from a run on Ubuntu 24.04 (codex 0.172):
   sockets, sudoers and key fingerprints, system file integrity
 - `ops cve [CRITICAL|HIGH] [all]` — last nightly scan with CISA KEV and accepted risks;
   `ops scan-errors`, `ops inventory`, `ops upstream <image>` (newest registry tags)
+- `ops export` — the last scan (findings with KEV, upgrades, coverage), the inventory (kernel,
+  OS, docker, listening ports, registry images), the running containers with their image digests
+  and the log incidents (without client pseudonyms) as **one JSON document**, for a control panel
+  such as Mission Control; the fetch gate serves it as `export`
 - `ops html` — the last scan as **one self-contained HTML page**: what to fix first (KEV,
   critical with a fix), findings per host/container/registry image, what is new and what was
   fixed since the previous scan, **which upgrade closes the most** and what is still waiting
@@ -131,6 +136,14 @@ On your workstation, for fix pull requests:
 ssh-keygen -t ed25519 -N '' -f ~/.ssh/ops_fetch
 scp ~/.ssh/ops_fetch.pub server: && ssh server sudo ./agent-ops/install.sh fetch-key ops_fetch.pub
 ./install.sh inbox              # creates ~/.config/ops-inbox/config the first time: edit it, run again
+```
+
+For Mission Control, give it a key of its own, installed the same way (it reaches only the gate):
+
+```sh
+ssh-keygen -t ed25519 -N '' -f mission-control/.local/keys/agent_ops
+scp mission-control/.local/keys/agent_ops.pub server: && ssh server sudo ./agent-ops/install.sh fetch-key agent_ops.pub
+ssh -i mission-control/.local/keys/agent_ops ops-agent@server export | head -c 300   # one JSON document
 ```
 
 ## Status
