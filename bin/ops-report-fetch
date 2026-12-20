@@ -9,6 +9,7 @@
 # command in $SSH_ORIGINAL_COMMAND. Accepted:
 #   status                                        date of the latest successful daily report
 #   get <YYYY-MM-DD> summary|report|remediation
+#   export                                        `ops export`: scan, inventory, containers, incidents (JSON)
 #   notify-pr <YYYY-MM-DD> R<n> <https://github.com/<OPS_GITHUB_OWNER>/<repo>/pull/<n>>
 set -euo pipefail
 export LC_ALL=C
@@ -41,6 +42,11 @@ case "${verb:-}" in
     esac
     [[ -f "$f" && ! -L "$f" ]] || { echo "not found" >&2; exit 3; }
     head -c 300000 "$f"
+    ;;
+  export)
+    [[ -z "${a:-}" ]] || deny
+    log "export"
+    sudo -n /usr/local/sbin/ops export | head -c 8000000
     ;;
   notify-pr)
     [[ "$OPS_GITHUB_OWNER" =~ ^[A-Za-z0-9-]{1,39}$ ]] || deny

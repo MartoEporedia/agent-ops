@@ -47,6 +47,7 @@ REPO=$(aws cloudformation describe-stacks --region $REGION --stack-name $STACK \
   --query "Stacks[0].Outputs[?OutputKey=='RepositoryUri'].OutputValue" --output text)
 aws ecr get-login-password --region $REGION | docker login -u AWS --password-stdin ${REPO%%/*}
 V=v0.2.0   # an agent-ops release
+# cosign 3.x: the signature is a Sigstore bundle attached as an OCI referrer (cosign 2.x reports "no signatures found")
 cosign verify ghcr.io/martoeporedia/agent-ops-scanner:$V \
   --certificate-identity-regexp '^https://github.com/MartoEporedia/agent-ops/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com

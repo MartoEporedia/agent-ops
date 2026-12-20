@@ -43,6 +43,7 @@ func Security(o *Ops) {
 		return scanSummary(o)
 	}})
 	o.Register(Command{Name: "remediation", Class: Read, Args: Req, Help: "<package-or-target>: export fix candidates and coverage as JSON", Run: remediation})
+	o.Register(Command{Name: "export", Class: Read, Args: None, Help: "scan, inventory, running containers and incidents as one JSON document (for Mission Control)", Run: export})
 	o.Register(Command{Name: "upstream", Class: Read, Args: Req, Help: "<image>: newest registry tags of a running image", Run: upstream})
 }
 
