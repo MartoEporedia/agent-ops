@@ -35,7 +35,8 @@ jobs:
 
   # the scanner image (deploy/fargate): linux/amd64 + linux/arm64 on GHCR, with SBOM and
   # provenance attestations from buildkit, signed keyless with cosign (Sigstore, this
-  # workflow's identity) and attested by GitHub. Verify before use:
+  # workflow's identity) and attested by GitHub. Verify before use (cosign 3.x: the signature
+  # is a bundle attached as an OCI referrer, cosign 2.x does not find it):
   #   cosign verify ghcr.io/martoeporedia/agent-ops-scanner:<tag> \
   #     --certificate-identity-regexp '^https://github.com/MartoEporedia/agent-ops/\.github/workflows/release\.yml@refs/tags/v' \
   #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
