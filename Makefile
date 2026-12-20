@@ -24,3 +24,9 @@ test: test-bin
 
 clean:
 	rm -rf build
+
+.PHONY: brief
+brief:
+	@mkdir -p build
+	node brief/test.js
+	node brief/build.js > build/agent-ops-brief.html
