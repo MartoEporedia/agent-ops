@@ -40,6 +40,14 @@ OPS_CERT_GLOBS="/etc/letsencrypt/live/*/cert.pem"
 OPS_NGINX_ERROR_GLOBS="/var/log/nginx/error.log"
 OPS_NGINX_ACCESS_GLOBS="/var/log/nginx/access.log"
 
+# ops-watch: warn when a certificate expires within N days. certbot renews at 30 days,
+# CloudPanel (module cloudpanel) only in the last 7, so each has its own threshold.
+# With cloudpanel, ops-watch also reports the renewals CloudPanel logged as failed.
+# OPS_WATCH_CERT_DAYS=21
+# OPS_WATCH_CLP_CERT_DAYS=5
+# OPS_CLP_CERT_GLOBS="/etc/nginx/ssl-certificates/*.crt"
+# OPS_CLP_DB="/home/clp/htdocs/app/data/db.sq3"
+
 # Autonomy: change commands the agent may run WITHOUT asking a human, each with a rate
 # limit (count/period, m/h/d; default 3/1h). Every autonomous action is audited and
 # notified; over the limit it is refused and notified. Empty = every change needs a human.
