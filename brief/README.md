@@ -1,22 +1,22 @@
-# Agent Ops Brief · guida per il pilota
+# Agent Ops Brief · pilot guide
 
-Per agenzie che gestiscono siti su Linux e Docker. Un operatore prepara un riepilogo per cliente, discute le priorità e fissa una verifica successiva. Il pacchetto funziona senza account, database, telemetria o servizi esterni.
+For agencies that run sites on Linux and Docker. An operator prepares one summary per client, discusses the priorities and sets the next check. The package works without accounts, databases, telemetry or external services.
 
-## Prima prova
+## First try
 
-Apri agent-ops-brief.html in un browser moderno con JavaScript. La prima schermata mostra un caso simulato. Prova **Esporta HTML** per il report statico o **Stampa / PDF** in formato A4 senza intestazioni del browser. Se il browser aziendale blocca i file locali, usa un ambiente di distribuzione interno autorizzato.
+Open agent-ops-brief.html in a modern browser with JavaScript. The first screen shows a simulated case. Try **Export HTML** for the static report, or **Print / PDF** in A4 without the browser's headers. If the company browser blocks local files, use an authorized internal distribution environment.
 
-Per ricostruire il file dai sorgenti esegui `make brief` dalla radice con Node.js 22+ e make. Il risultato è in build/. Per aggiornare anche il contatore di copertura, compila il componente Go del repository e segui le procedure di rilascio, firma e installazione di agent-ops. Il pacchetto del pilota non installa software sul server.
+To rebuild the file from source, run `make brief` from the repository root with Node.js 22+ and make. The result is in build/. To update the coverage counter too, build the Go component of the repository and follow the agent-ops release, signing and installation procedures. The pilot package installs nothing on the server.
 
-## Procedura per ogni cliente
+## Procedure for each client
 
-1. Conferma autorizzazione scritta, server, pagina HTTPS, responsabile e modalità di consegna. Usa un ambiente di lavoro separato per cliente. Premi **Nuovo cliente**.
-2. Inserisci il nome da stampare. Importa una copia autorizzata di history.jsonl dalla directory dei report di agent-ops (normalmente /var/lib/ops/reports). Puoi usare anche una riga di `ops scan-summary`. Massimo 400 righe e 8 MiB. Il file originale può includere nomi interni e rimane riservato.
-3. Per una pagina HTML HTTPS usa un file JSON con le intestazioni della risposta finale già osservata, senza cookie o identificativi. Sostituisci i dati di esempio con quelli reali. Usa la data UTC della rilevazione. Includi tutte e quattro le intestazioni se presenti. Ometti quelle assenti.
+1. Confirm the written authorization, server, HTTPS page, person in charge and delivery method. Use a separate working environment per client. Press **New client**.
+2. Enter the name to print. Import an authorized copy of history.jsonl from the agent-ops reports directory (normally /var/lib/ops/reports). A line of `ops scan-summary` works too. At most 400 lines and 8 MiB. The original file may include internal names and stays confidential.
+3. For an HTTPS HTML page, use a JSON file with the headers of the final response already observed, without cookies or identifiers. Replace the example data with the real data. Use the UTC date of the observation. Include all four headers if present. Leave out the missing ones.
 
 ```json
 {
-  "site": "negozio.example",
+  "site": "shop.example",
   "observed": "2026-01-15T10:00:00Z",
   "headers": {
     "Strict-Transport-Security": "max-age=31536000",
@@ -27,14 +27,14 @@ Per ricostruire il file dai sorgenti esegui `make brief` dalla radice con Node.j
 }
 ```
 
-4. Confronta gli aggregati con il report tecnico `ops html`. Verifica manualmente che entrambi i file appartengano al cliente. Il formato non attesta la provenienza. Inserisci referente, scadenza e intervento concordato. Questi campi compaiono nel report, quindi evita dati sensibili.
-5. Consegna solo il PDF o l’HTML statico tramite il canale concordato. Il documento contiene nome, dominio, note, date e metriche. Verifica prima di inviarlo. Conserva evidenze e report secondo gli accordi e chiudi la pagina dopo ogni cliente.
-6. Alla scadenza importa nuove evidenze e confronta solo rilevazioni con lo stesso perimetro. Registra le eccezioni ancora aperte.
+4. Compare the totals with the technical report `ops html`. Check by hand that both files belong to the client. The format does not attest where they come from. Enter the contact, due date and agreed action. These fields appear in the report, so avoid sensitive data.
+5. Deliver only the PDF or the static HTML, through the agreed channel. The document contains name, domain, notes, dates and metrics. Check it before sending. Keep evidence and reports as agreed, and close the page after each client.
+6. On the due date, import new evidence and compare only observations with the same scope. Record the exceptions still open.
 
-## Interpretazione
+## Interpretation
 
-Le barre mostrano fino a 30 scansioni in ordine temporale. Per orari identici prevale l’ultima riga. I conteggi seguono le regole del report tecnico, compresi raggruppamenti ed esclusioni. KEV ha priorità anche con copertura parziale. Un controllo riuscito può rappresentare anche l’elenco di un registro. Il numero di controlli non misura la percentuale di sistemi coperti.
+The bars show up to 30 scans in time order. For identical times the last line wins. The counts follow the rules of the technical report, including grouping and exclusions. KEV has priority even with partial coverage. A successful check may also be the listing of a registry. The number of checks does not measure the percentage of systems covered.
 
-I dati server oltre 48 ore, i dati web oltre 7 giorni, le scansioni fallite e lo storico precedente al campo checked generano avvisi. Sono soglie operative del pilota. Verifica anche l’aggiornamento dei database Trivy e KEV sul server. L’app non controlla il contenuto originale delle scansioni.
+Server data older than 48 hours, web data older than 7 days, failed scans and history from before the checked field produce warnings. These are the pilot's operating thresholds. Also check that the Trivy and KEV databases on the server are up to date. The app does not check the original content of the scans.
 
-La verifica web considera durata HSTS positiva, presenza CSP, nosniff e una lista limitata di politiche Referrer-Policy. Non valuta efficacia della CSP, certificati, autenticazione, percorsi diversi o logica applicativa. Non effettua richieste al sito. Le conclusioni richiedono revisione tecnica.
+The web check considers a positive HSTS duration, the presence of CSP, nosniff and a limited list of Referrer-Policy values. It does not assess the effectiveness of the CSP, certificates, authentication, other paths or application logic. It makes no requests to the site. The conclusions need a technical review.

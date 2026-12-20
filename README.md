@@ -23,7 +23,7 @@ compatible receiver. No hosted account is needed to run the local tools.
 
 ## Customer reporting
 
-[Agent Ops Brief](brief/README.md) is an offline Italian reporting tool for managed service
+[Agent Ops Brief](brief/README.md) is an offline reporting tool for managed service
 providers. Run `make brief` with Node.js 22+ and open `build/agent-ops-brief.html`.
 It combines one host's scan history with an operator-provided HTTPS header snapshot.
 The downloadable customer report needs no JavaScript.

@@ -10,14 +10,14 @@ const snapshot={site:"shop.example",observed:iso,headers:{"x-content-type-option
 const server=(overrides={})=>historyPoints(JSON.stringify({...point,...overrides}),now);
 const web=webSnapshot(JSON.stringify(snapshot),now);
 test("Valid inputs omit private data",()=>{
-  assert.equal(assess(server(),web,now).title,"Nessuna azione emersa");
+  assert.equal(assess(server(),web,now).title,"No action identified");
   assert.doesNotMatch(JSON.stringify([server(),web]),/privatehost|secret/);
 });
 test("Missing, old and partial inputs stay visible",()=>{
   for(const rows of [[],server({checked:undefined}),server({checked:0}),server({not_scanned:1})])
-    assert.equal(assess(rows,web,now).title,"Verifica incompleta");
+    assert.equal(assess(rows,web,now).title,"Incomplete check");
   assert.equal(assess(server(),web,now+8*86400000).issues.length,2);
-  assert.equal(assess(server({critical:2}),null,now).title,"Intervento prioritario");
+  assert.equal(assess(server({critical:2}),null,now).title,"Priority action needed");
 });
 test("Malformed dumps are rejected",()=>{
   for(const diff of [{high:-1},{t:"2026-02-31T00:00:00Z"},{t:"2099-01-01T00:00:00Z"},{critical:"0"}])
@@ -36,7 +36,7 @@ test("Demo, import, static export and reset",async ()=>{
   let blob;
   const ctx=vm.createContext({document:{getElementById:get,querySelector:()=>({outerHTML:"<style></style>"}),createElement:()=>({click(){}})},Blob,URL:{createObjectURL:b=>{blob=b}},setTimeout(){}});
   for(const file of ["model","app"]) vm.runInContext(fs.readFileSync(__dirname+"/"+file+".js","utf8"),ctx);
-  assert.match(get("report").innerHTML,/simulati/);
+  assert.match(get("report").innerHTML,/simulated/);
   const load=(id,data)=>get(id).onchange({target:{files:[{text:async()=>JSON.stringify(data)}]}});
   await load("server",point);
   await load("web",snapshot);
@@ -47,7 +47,7 @@ test("Demo, import, static export and reset",async ()=>{
   get("save").onclick();
   const output=await blob.text();
   assert.match(output,/shop.example/);
-  assert.doesNotMatch(output,/privatehost|secret|<img|<script|Bottega|simulati/);
+  assert.doesNotMatch(output,/privatehost|secret|<img|<script|Corner|simulated/);
   get("clear").onclick();
   assert.doesNotMatch(get("report").innerHTML,/shop.example/);
   assert.equal(get("save").disabled,true);

@@ -19,7 +19,7 @@ console.log(sdk.assess([], null, Date.now(), assessment));
 - `historyPoints(jsonl, now)` parses up to 400 scan summaries and removes target names.
 - `webSnapshot(json, now)` reduces a Brief HTTPS snapshot to its four checks.
 - `summarize(json, expectedDomain, confirmedDomain, observed, now)` validates a v1 assessment. The operator supplies the domain and ISO UTC timestamp with milliseconds. The source does not attest either value.
-- `assess(points, snapshot, now, assessment)` produces the Italian summary. Use null for an absent web input. Pass epoch milliseconds as now.
+- `assess(points, snapshot, now, assessment)` produces the summary. Use null for an absent web input. Pass epoch milliseconds as now.
 - `prepare(config, raw)` builds a reduced upload. Its return value contains a credential. Never log it. Only `await publish(prepared)` sends the data. A true result means the receiver updated its record.
 
 ## Outbound client

@@ -75,7 +75,7 @@ async function main([command,configPath,file,stamp]){
       if(digest!==previous){
         const changed=await publish(payload);
         previous=digest;
-        console.log(new Date().toISOString(),changed?'Importato':'Già presente');
+        console.log(new Date().toISOString(),changed?'Imported':'Already up to date');
       }
     }catch(e){
       if(command==='once')throw e;
@@ -86,9 +86,9 @@ async function main([command,configPath,file,stamp]){
   }while(command==='watch');
 }
 function reportError(e){
-  const message=e.status?'Invio respinto · HTTP '+e.status:
-    e.message==='permissions'?'Limita i permessi della configurazione a 0600.':
-    'Verifica configurazione, file, data e connessione. Consulta sdk/README.md.';
+  const message=e.status?'Upload rejected · HTTP '+e.status:
+    e.message==='permissions'?'Restrict the configuration permissions to 0600.':
+    'Check the configuration, file, date and connection. See sdk/README.md.';
   console.error(new Date().toISOString(),message);
 }
 if(require.main===module)main(process.argv.slice(2)).catch(e=>{reportError(e);process.exitCode=1;});
