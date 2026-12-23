@@ -44,7 +44,7 @@ func System(o *Ops) {
 		return nil
 	}})
 	o.Register(Command{Name: "ports", Class: Read, Args: None, Help: "listening sockets and firewall", Run: ports})
-	o.Register(Command{Name: "users", Class: Read, Args: None, Help: "accounts, sudoers, SSH key fingerprints", Run: users})
+	o.Register(Command{Name: "users", Class: Read, Args: None, Help: "accounts, sudoers, SSH keys and their limits", Run: users})
 	o.Register(Command{Name: "integrity", Class: Read, Args: None, Help: "system files changed since the ops-watch baseline", Run: func(o *Ops, _ []string) error {
 		return o.Run("/usr/local/sbin/ops-watch", "--integrity")
 	}})
@@ -209,14 +209,75 @@ func users(o *Ops, _ []string) error {
 		if _, err := os.Stat(f); err != nil {
 			continue
 		}
-		out, _ := Output(false, "ssh-keygen", "-lf", f)
-		for _, l := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-			if l != "" {
-				fmt.Fprintln(o.Out, f, l)
+		b, _ := os.ReadFile(f)
+		for _, l := range strings.Split(string(b), "\n") {
+			opts, key := splitKey(l)
+			if key == "" {
+				continue
+			}
+			c := exec.Command("ssh-keygen", "-lf", "-")
+			c.Stdin = strings.NewReader(key + "\n")
+			if out, err := c.Output(); err == nil {
+				fmt.Fprintf(o.Out, "%s %s | %s\n", f, strings.TrimSpace(string(out)), keyLimits(opts))
 			}
 		}
 	}
 	return nil
+}
+
+var keyType = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)`)
+
+// splitKey separates the options of an authorized_keys line from the key itself. Options may hold
+// spaces and commas inside double quotes, and \" for a quote (sshd(8), AUTHORIZED_KEYS FILE FORMAT).
+func splitKey(line string) (opts []string, key string) {
+	line = strings.TrimSpace(line)
+	if line == "" || line[0] == '#' {
+		return nil, ""
+	}
+	if keyType.MatchString(line) {
+		return nil, line
+	}
+	quoted, start := false, 0
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\' && i+1 < len(line) && line[i+1] == '"':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case !quoted && c == ',':
+			opts, start = append(opts, line[start:i]), i+1
+		case !quoted && (c == ' ' || c == '\t'):
+			return append(opts, line[start:i]), strings.TrimSpace(line[i:])
+		}
+	}
+	return nil, ""
+}
+
+// keyLimits says what a key may do: the program it is forced to run, without its arguments (they may
+// hold secrets), and the names of the other options.
+func keyLimits(opts []string) string {
+	forced, names := "", []string{}
+	for _, opt := range opts {
+		name, value, _ := strings.Cut(opt, "=")
+		name = strings.ToLower(name)
+		if name != "command" {
+			names = append(names, name)
+			continue
+		}
+		if words := strings.Fields(strings.Trim(value, `"`)); len(words) > 0 {
+			forced = words[0]
+		}
+	}
+	text := "any command"
+	if forced != "" {
+		text = "only " + forced
+	}
+	if len(names) > 0 {
+		text += ", " + strings.Join(names, ", ")
+	} else if forced == "" {
+		text += ", no limits"
+	}
+	return text
 }
 
 func certs(o *Ops, _ []string) error {
