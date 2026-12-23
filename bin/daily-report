@@ -61,12 +61,20 @@ for dir in work work/daily work/security work/remediation; do
 done
 put() { local t; t=$(mktemp "work/daily/.put.XXXXXX"); cat > "$t"; mv -fT -- "$t" "$1"; }
 out=$(mktemp); err=$(mktemp); trap 'rm -f "$out" "$err"' EXIT
-if printf '%s' "$prompt" | "$LIB/harness/run-headless" "$OPS_HARNESS" "$HOME/work" > "$out" 2> "$err"; then
+code=0
+printf '%s' "$prompt" | "$LIB/harness/run-headless" "$OPS_HARNESS" "$HOME/work" > "$out" 2> "$err" || code=$?
+if [[ $code == 0 ]]; then
+  # claude warns here for days before its sign-in ends; without this line nobody reads it
+  signin=$(grep -iE '^warning: this sign-in ' "$err" | head -n 1 | cut -c1-400 || true)
+  [[ -z $signin ]] || printf '\n%s (user %s on this server)\n' "$signin" "$(id -un)" >> "$out"
   put "work/daily/$d.summary.txt" < "$out"
   put work/daily/latest-summary.txt < "$out"
 else
   rm -f -- "work/daily/$d.summary.txt"
-  echo "daily report failed ($d, $OPS_HARNESS): $(tail -c 300 "$err")" | put work/daily/latest-summary.txt
+  # claude prints why it stopped on stdout, others on stderr: send both
+  why=$(for f in "$out" "$err"; do tail -c 400 "$f"; echo; done | grep -v '^[[:space:]]*$' || true)
+  printf 'daily report failed (%s, %s, user %s, exit code %s):\n%s\n' "$d" "$OPS_HARNESS" "$(id -un)" "$code" \
+    "${why:-the agent printed nothing}" | put work/daily/latest-summary.txt
 fi
 put "work/daily/$d.err" < "$err"
 find work/daily -type f -mtime +30 -delete
